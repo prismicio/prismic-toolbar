@@ -88,7 +88,6 @@ export function mountToolbar(session: PreviewSession, repositoryHost: string): v
 	session.subscribe(update)
 }
 
-/** Browsing is this page; commenting opens the draft's comments in the Page Builder. */
 function $modes(session: PreviewSession): HTMLElement {
 	const browse = $el(
 		"button",
@@ -101,11 +100,10 @@ function $modes(session: PreviewSession): HTMLElement {
 		$commentIcon(),
 	)
 	comment.onclick = async () => {
-		comment.disabled = true
 		try {
 			window.location.assign(await session.comments())
 		} catch {
-			comment.disabled = false
+			// The session ended after the bar showed; the next ping takes the bar down.
 		}
 	}
 	return $el(

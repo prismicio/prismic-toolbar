@@ -19,7 +19,6 @@ export interface PreviewSnapshot {
 	preview?: {
 		ref: string
 		title: string
-		/** The previewed draft's document, whose comments the bar opens. Unset for releases. */
 		previewDocumentId?: string
 	}
 }
@@ -29,7 +28,6 @@ export interface PreviewSession {
 	/** Ends the preview session for this browser. */
 	exit(): Promise<void>
 	share(): string | Promise<string>
-	/** Returns a link to the comments of the previewed draft, which comes back to this page. */
 	comments(): string | Promise<string>
 	getSnapshot(): PreviewSnapshot
 	subscribe(listener: (snapshot: PreviewSnapshot) => void): () => void

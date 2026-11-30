@@ -31,7 +31,6 @@ export interface ShellMethods {
 	share(pageURL: string, title: string): Promise<string>
 }
 
-/** A draft session also names its document, and its ID to open the draft's comments. */
 export type PingResult = {
 	ref?: string
 	title?: string
