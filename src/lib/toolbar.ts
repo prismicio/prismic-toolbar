@@ -99,12 +99,9 @@ function $modes(session: PreviewSession): HTMLElement {
 		{ type: "button", "aria-pressed": "false", "aria-label": "Comment", title: "Comment" },
 		$commentIcon(),
 	)
-	comment.onclick = async () => {
-		try {
-			window.location.assign(await session.comments())
-		} catch {
-			// The session ended after the bar showed; the next ping takes the bar down.
-		}
+	comment.onclick = () => {
+		const url = session.getCommentsUrl()
+		if (url) window.location.assign(url)
 	}
 	return $el(
 		"div",

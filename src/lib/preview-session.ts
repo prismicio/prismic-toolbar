@@ -28,7 +28,7 @@ export interface PreviewSession {
 	/** Ends the preview session for this browser. */
 	exit(): Promise<void>
 	share(): string | Promise<string>
-	comments(): string | Promise<string>
+	getCommentsUrl(): string | undefined
 	getSnapshot(): PreviewSnapshot
 	subscribe(listener: (snapshot: PreviewSnapshot) => void): () => void
 	dispose(): void
@@ -204,9 +204,9 @@ export function createPreviewSession({
 			return shell.share(pageURL, snapshot.preview?.title ?? "")
 		},
 
-		comments() {
+		getCommentsUrl() {
 			const { session, previewDocumentId: documentId } = commentsSession
-			if (!session || !documentId) throw new Error("This preview has no comments.")
+			if (!session || !documentId) return undefined
 			return commentsURL({
 				repositoryOrigin: repositoryOrigin(repositoryHost),
 				session,

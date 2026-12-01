@@ -113,10 +113,10 @@ function createSession(repositoryHost: string): PreviewSession {
 			const path = encodeURIComponent(pathname + search + hash)
 			return `${repositoryOrigin(repositoryHost)}/previews/share/${encodeURIComponent(session)}?path=${path}`
 		},
-		comments() {
+		getCommentsUrl() {
 			const session = getCookie(sessionCookieName)
 			const documentId = snapshot.preview?.previewDocumentId
-			if (!session || !documentId) throw new Error("This preview has no comments.")
+			if (!session || !documentId) return undefined
 			return commentsURL({
 				repositoryOrigin: repositoryOrigin(repositoryHost),
 				session,
