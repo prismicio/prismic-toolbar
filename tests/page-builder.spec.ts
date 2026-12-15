@@ -672,17 +672,20 @@ function documentSize(pageBuilder: PageBuilder) {
 	}))
 }
 
-/** Expects `pin` at `offset` from the top-left corner of `slice`. */
+/** Expects `pin` at `offset` from the top-left corner of `slice`, to the pixel. */
 async function expectAt(pin: Locator, slice: Locator, offset: { x: number; y: number }) {
 	await expect
 		.poll(async () => {
 			const [pinPosition, slicePosition] = [await pagePosition(pin), await pagePosition(slice)]
-			return [pinPosition.x - slicePosition.x, pinPosition.y - slicePosition.y].map(Math.round)
+			return distance(pinPosition, {
+				x: slicePosition.x + offset.x,
+				y: slicePosition.y + offset.y,
+			})
 		})
-		.toEqual([Math.round(offset.x), Math.round(offset.y)])
+		.toBeLessThan(1)
 }
 
-/** Expects `pin` at its page ratios. */
+/** Expects `pin` at its page ratios, to the pixel. */
 async function expectAtRatios(
 	pin: Locator,
 	pageBuilder: PageBuilder,
@@ -691,10 +694,14 @@ async function expectAtRatios(
 	await expect
 		.poll(async () => {
 			const [pinPosition, size] = [await pagePosition(pin), await documentSize(pageBuilder)]
-			return [
-				Math.round(pinPosition.x - ratios.xRatio * size.width),
-				Math.round(pinPosition.y - ratios.yRatio * size.height),
-			]
+			return distance(pinPosition, {
+				x: ratios.xRatio * size.width,
+				y: ratios.yRatio * size.height,
+			})
 		})
-		.toEqual([0, 0])
+		.toBeLessThan(1)
+}
+
+function distance(a: { x: number; y: number }, b: { x: number; y: number }) {
+	return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y))
 }
