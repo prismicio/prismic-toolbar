@@ -3,11 +3,15 @@ import { useLayoutEffect, useState } from "preact/hooks"
 import { isSetSlicesMessage } from "../message-protocol"
 import type { SliceMetadata, SubscribeToMessages } from "../message-protocol"
 import { findSliceMarkerRanges, measureSliceMarkerRange } from "./slice-overlay-geometry"
-import type { Slice, SliceRect } from "./slice-overlay-geometry"
+import type { Slice, SliceMarkerRange, SliceRect } from "./slice-overlay-geometry"
 
-/** Tracks the editor's slices. `layout` fires when they may have moved: see `useSliceRect`. */
+/**
+ * Tracks the editor's slices, and every slice marker range on the page in `ranges`. `layout` fires
+ * when they may have moved: see `useSliceRect`.
+ */
 export function useSlices(subscribeToMessages: SubscribeToMessages) {
 	const [slices, setSlices] = useState<Slice[]>([])
+	const [ranges, setRanges] = useState<SliceMarkerRange[]>([])
 	const [layout] = useState(() => new EventTarget())
 
 	useLayoutEffect(() => {
@@ -20,7 +24,12 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 		const resizeObserver = new ResizeObserver(notifyLayoutChange)
 
 		function updateElements() {
-			const nextSlices = findSliceMarkerRanges(document.body).flatMap((range) => {
+			const nextRanges = findSliceMarkerRanges(document.body)
+			setRanges((currentRanges) =>
+				isSameRanges(currentRanges, nextRanges) ? currentRanges : nextRanges,
+			)
+
+			const nextSlices = nextRanges.flatMap((range) => {
 				const slice = metadata.get(range.sliceId)
 				return slice ? [{ ...range, ...slice }] : []
 			})
@@ -75,7 +84,7 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 		}
 	}, [subscribeToMessages, layout])
 
-	return { slices, layout }
+	return { slices, ranges, layout }
 }
 
 /** Measures a highlighted slice, again whenever `layout` fires. */
@@ -111,6 +120,20 @@ function isSameSlices(a: Slice[], b: Slice[]) {
 				slice.canMoveDown === other.canMoveDown &&
 				slice.elements.length === other.elements.length &&
 				slice.elements.every((element, j) => element === other.elements[j])
+			)
+		})
+	)
+}
+
+function isSameRanges(a: SliceMarkerRange[], b: SliceMarkerRange[]) {
+	return (
+		a.length === b.length &&
+		a.every((range, i) => {
+			const other = b[i]!
+			return (
+				range.sliceId === other.sliceId &&
+				range.elements.length === other.elements.length &&
+				range.elements.every((element, j) => element === other.elements[j])
 			)
 		})
 	)

@@ -1,5 +1,7 @@
 // The Page Builder previews the website in an iframe, where the toolbar draws its slice and comment
 // overlays. With `v=5` too: the editor drives the preview, whatever the website's SDK opts into.
+import type { JSHandle, Locator, Page } from "@playwright/test"
+
 import { expect, PageBuilder, test, Website } from "./infra/test"
 
 test.use({ viewport: { width: 1920, height: 1080 } })
@@ -239,12 +241,192 @@ test.describe("push", () => {
 		await pageBuilder.open(doc, { mode: "push" })
 		await page.getByRole("radio", { name: "Comments" }).click()
 
+		const placements = await receivePlacements(page)
+
 		// The placement layer covers the page: click where the slice is.
 		const slice = (await pageBuilder.preview.getByText("First slice").boundingBox())!
 		await page.mouse.click(slice.x + 10, slice.y + 10)
 
 		await expect(pageBuilder.preview.getByRole("button", { name: "New comment" })).toBeVisible()
 		await expect(page.locator('[contenteditable="true"][aria-label="Text"]')).toHaveCount(0)
+		// Editors that send no slice IDs get page coordinates only.
+		const [placement] = await placements.evaluate((placements) => [...placements])
+		expect(placement).toMatchObject({ x: expect.any(Number), y: expect.any(Number) })
+		expect(placement).not.toHaveProperty("sliceId")
+	})
+
+	test("anchors comments to the slice they were placed on", async ({ page, doc, pageBuilder }) => {
+		const [first, second] = doc.content.slices.map((slice) => `text_block$${slice.id}`)
+		await anchorComments(page, [first!, second!])
+		await pageBuilder.open(doc, { mode: "push" })
+		const placements = await receivePlacements(page)
+		await page.getByRole("radio", { name: "Comments" }).click()
+		const layer = pageBuilder.preview.getByRole("button", { name: "Place a comment here" })
+		const draft = pageBuilder.preview.getByRole("button", { name: "New comment" })
+		const secondSlice = pageBuilder.preview.locator("section", { hasText: "Second slice" })
+
+		// The pin moves to fit the page, but the editor gets the click.
+		const click = await pageBuilder.frame.evaluateHandle(() => {
+			scrollTo(0, document.body.scrollHeight)
+			const click = { x: 0, y: 0 }
+			const record = (event: MouseEvent) => Object.assign(click, { x: event.pageX, y: event.pageY })
+			document.addEventListener("click", record, { capture: true, once: true })
+			return click
+		})
+		const frame = (await page.locator('iframe[name^="prismic:embedded-preview"]').boundingBox())!
+		const bottom = Math.min(frame.y + frame.height, page.viewportSize()!.height)
+		await page.mouse.click(frame.x + frame.width - 24, bottom - 4)
+		await expect(draft).toBeVisible()
+		const edge = await lastPlacement(placements)
+		const size = await documentSize(pageBuilder)
+		const slice = await pagePosition(secondSlice)
+		expect(edge).toMatchObject({ ...(await click.jsonValue()), ...size, sliceId: second })
+		expect(edge.sliceX).toBeCloseTo(edge.x - slice.x)
+		expect(edge.sliceY).toBeCloseTo(edge.y - slice.y)
+		expect(edge.sliceXRatio).toBeCloseTo((edge.x - slice.x) / slice.width)
+		expect(edge.sliceYRatio).toBeCloseTo((edge.y - slice.y) / slice.height)
+		const edgePin = await pagePosition(draft)
+		expect(edgePin.y).toBeLessThan(edge.y)
+		expect(edgePin.x + edgePin.width).toBeLessThanOrEqual(size.width)
+		expect(edgePin.y + edgePin.height).toBeLessThanOrEqual(size.height)
+		await layer.click({ position: { x: 10, y: 10 } })
+		await expect(draft).toHaveCount(0)
+
+		await secondSlice.scrollIntoViewIfNeeded()
+		const text = (await pageBuilder.preview.getByText("Second slice").boundingBox())!
+		await page.mouse.click(text.x + 10, text.y + 10)
+		await expect(draft).toBeVisible()
+		const placement = await lastPlacement(placements)
+		expect(placement).toMatchObject({ sliceId: second, sliceWidth: slice.width })
+		const offset = { x: placement.sliceX!, y: placement.sliceY! }
+
+		// Content inserted above moves the draft with its slice.
+		await pageBuilder.frame.evaluate(() => {
+			const banner = document.createElement("div")
+			banner.style.height = "200px"
+			document.querySelector("main")!.prepend(banner)
+		})
+		await expectAt(draft, secondSlice, offset)
+
+		await page.getByRole("textbox", { name: "Composer editor" }).fill("Anchored")
+		await page.getByRole("button", { name: "Send" }).click()
+		const pin = pageBuilder.preview.getByRole("button", { name: /^Open comment by / })
+		await expect(pin).toBeVisible()
+		await expectAt(pin, secondSlice, offset)
+
+		// Same-type slices swapped without changing the page height.
+		await pageBuilder.frame.evaluate((sliceId) => {
+			const main = document.querySelector("main")!
+			const nodes = [...main.childNodes]
+			const start = nodes.findIndex((node) => isMarker(node, `prismic-slice-start:${sliceId}`))
+			const end = nodes.findIndex((node) => isMarker(node, `prismic-slice-end:${sliceId}`))
+			const firstSlice = nodes.find((node) => isMarker(node, "prismic-slice-start:", true))!
+			for (const node of nodes.slice(start, end + 1)) main.insertBefore(node, firstSlice)
+
+			function isMarker(node: Node, data: string, prefix = false) {
+				if (!(node instanceof Comment)) return false
+				return prefix ? node.data.startsWith(data) : node.data === data
+			}
+		}, second!)
+		await expect(pageBuilder.preview.locator("section")).toHaveText(["Second slice", "First slice"])
+		await expectAt(pin, secondSlice, offset)
+
+		// A narrower page reflows the slice: the pin keeps its ratios of it.
+		await pageBuilder.frame.evaluate(() => (document.querySelector("main")!.style.width = "390px"))
+		await expect
+			.poll(async () => (await pagePosition(pin)).x)
+			.toBeCloseTo((await pagePosition(secondSlice)).x + placement.sliceXRatio! * 390, 0)
+		await pageBuilder.frame.evaluate(() => (document.querySelector("main")!.style.width = ""))
+		await expectAt(pin, secondSlice, offset)
+
+		// Removed, the slice leaves the pin at its page ratios. Restored, the pin follows it again.
+		const removed = await secondSlice.evaluateHandle((section) => {
+			const next = section.nextSibling!
+			section.remove()
+			return { section, next }
+		})
+		await expectAtRatios(pin, pageBuilder, placement)
+		await removed.evaluate(({ section, next }) => next.parentNode!.insertBefore(section, next))
+		await expectAt(pin, secondSlice, offset)
+
+		// Opening the thread scrolls to the slice.
+		await pageBuilder.frame.evaluate(() => {
+			document.querySelector("main")!.firstElementChild!.setAttribute("style", "height: 4000px")
+			scrollTo(0, 0)
+		})
+		await expect(pin).not.toBeInViewport()
+		const threadId = (await pin.getAttribute("data-thread-id"))!
+		await postToPreview(page, { type: "prismic:embedded-preview:scroll-to-pin", threadId })
+		await expect(pin).toBeInViewport()
+		await expectAt(pin, secondSlice, offset)
+	})
+
+	test("keeps page ratios for pins no slice anchors", async ({ page, doc, pageBuilder }) => {
+		// Only the test shows comments.
+		await page.addInitScript(() => {
+			if (window.name !== "prismic:embedded-preview") return
+			const listener = (event: MessageEvent) => {
+				if (event.data?.type === "prismic:embedded-preview:set-comment-overlay" && !event.data.test)
+					event.stopImmediatePropagation()
+			}
+			addEventListener("message", listener, { capture: true })
+		})
+		await pageBuilder.open(doc, { mode: "push" })
+		const [first, second] = doc.content.slices.map((slice) => `text_block$${slice.id}`)
+		const secondSlice = pageBuilder.preview.locator("section", { hasText: "Second slice" })
+		const slice = await pagePosition(secondSlice)
+		// A hidden copy of the first slice, like a header rendering the same page.
+		await pageBuilder.frame.evaluate((sliceId) => {
+			const copy = `<!--prismic-slice-start:${sliceId}--><section hidden></section><!--prismic-slice-end:${sliceId}-->`
+			document.querySelector("main")!.insertAdjacentHTML("beforeend", copy)
+		}, first!)
+		const anchor = {
+			sliceId: second!,
+			sliceX: 100,
+			sliceY: 50,
+			sliceWidth: slice.width,
+			sliceHeight: slice.height,
+			sliceXRatio: 100 / slice.width,
+			sliceYRatio: 50 / slice.height,
+		}
+		const pins = {
+			legacy: { xRatio: 0.5, yRatio: 0.5 },
+			anchored: { xRatio: 0.1, yRatio: 0.1, ...anchor },
+			malformed: { xRatio: 0.2, yRatio: 0.2, ...anchor, sliceWidth: "wide" },
+			unknown: { xRatio: 0.3, yRatio: 0.3, ...anchor, sliceId: "text_block$unknown" },
+			copied: { xRatio: 0.4, yRatio: 0.4, ...anchor, sliceId: first },
+		}
+		const pin = (name: string) =>
+			pageBuilder.preview.getByRole("button", { name: `Open comment by ${name}` })
+		async function showPins(documentSliceIds?: string[]) {
+			await postToPreview(page, {
+				type: "prismic:embedded-preview:set-comment-overlay",
+				test: true,
+				placementEnabled: false,
+				documentSliceIds,
+				pins: Object.entries(pins).map(([name, position]) => ({
+					threadId: name,
+					author: { id: name, name },
+					resolved: false,
+					...position,
+				})),
+			})
+		}
+
+		await showPins([first!, second!])
+		await pageBuilder.frame.evaluate(() => {
+			const banner = document.createElement("div")
+			banner.style.height = "300px"
+			document.querySelector("main")!.prepend(banner)
+		})
+
+		await expectAt(pin("anchored"), secondSlice, { x: 100, y: 50 })
+		for (const name of ["legacy", "malformed", "unknown", "copied"] as const) {
+			await expectAtRatios(pin(name), pageBuilder, pins[name])
+		}
+		// Without the document's slice IDs, nothing anchors.
+		await showPins()
+		await expectAtRatios(pin("anchored"), pageBuilder, pins.anchored)
 	})
 
 	test("a website tab follows the editor's edits", async ({
@@ -385,3 +567,134 @@ test("ignores editors outside Prismic", async ({ context, doc, website }) => {
 	await frame.locator("body").evaluate(() => location.reload())
 	await expect(frame.getByTestId("payload")).toHaveText("Published")
 })
+
+/** Collects the comments the toolbar asks the editor to place. */
+async function receivePlacements(page: Page) {
+	return page.evaluateHandle(() => {
+		const placements: Placement[] = []
+		addEventListener("message", ({ data }) => {
+			if (data?.type === "prismic:embedded-preview:place-comment") placements.push(data)
+		})
+		return placements
+	})
+}
+
+type Placement = {
+	x: number
+	y: number
+	width: number
+	height: number
+	xRatio: number
+	yRatio: number
+	sliceId?: string
+	sliceX?: number
+	sliceY?: number
+	sliceWidth?: number
+	sliceHeight?: number
+	sliceXRatio?: number
+	sliceYRatio?: number
+}
+
+async function lastPlacement(placements: JSHandle<Placement[]>) {
+	await expect.poll(() => placements.evaluate((placements) => placements.length)).toBeGreaterThan(0)
+	return placements.evaluate((placements) => placements.at(-1)!)
+}
+
+/**
+ * Plays the editor's part in slice anchors, which it does not have yet: sends the document's slice
+ * IDs with the comment overlay, and saves the slice fields of each placement on its draft and
+ * thread.
+ */
+async function anchorComments(page: Page, documentSliceIds: string[]) {
+	await page.addInitScript((documentSliceIds) => {
+		const sliceFields = ["sliceId", "sliceX", "sliceY", "sliceWidth", "sliceHeight"]
+		sliceFields.push("sliceXRatio", "sliceYRatio")
+
+		// The editor: pass placements on to the preview before handling them.
+		if (window === window.top) {
+			addEventListener(
+				"message",
+				({ data, source }) => {
+					if (data?.type !== "prismic:embedded-preview:place-comment") return
+					;(source as Window).postMessage({ type: "test:placement", placement: data }, "*")
+				},
+				{ capture: true },
+			)
+			return
+		}
+
+		if (window.name !== "prismic:embedded-preview") return
+		const placements: Record<string, unknown>[] = []
+		// Runs before the toolbar's listener.
+		addEventListener(
+			"message",
+			({ data }) => {
+				if (data?.type === "test:placement") placements.push(data.placement)
+				if (data?.type !== "prismic:embedded-preview:set-comment-overlay") return
+
+				data.documentSliceIds = documentSliceIds
+				for (const pin of [...data.pins, data.draftPin].filter(Boolean)) {
+					const placement = placements.find(
+						(placement) =>
+							Math.abs((placement.xRatio as number) - pin.xRatio) < 1e-6 &&
+							Math.abs((placement.yRatio as number) - pin.yRatio) < 1e-6,
+					)
+					if (!placement) continue
+					for (const field of sliceFields) pin[field] = placement[field]
+				}
+			},
+			{ capture: true },
+		)
+	}, documentSliceIds)
+}
+
+async function postToPreview(page: Page, message: Record<string, unknown>) {
+	await page.evaluate((message) => {
+		document
+			.querySelector<HTMLIFrameElement>('iframe[name^="prismic:embedded-preview"]')!
+			.contentWindow!.postMessage(message, "*")
+	}, message)
+}
+
+/** An element's bounds in the preview's page coordinates. */
+function pagePosition(locator: Locator) {
+	return locator.evaluate((element) => {
+		const rect = element.getBoundingClientRect()
+		return { x: rect.left + scrollX, y: rect.top + scrollY, width: rect.width, height: rect.height }
+	})
+}
+
+/** The preview's page size, measured like the toolbar measures it. */
+function documentSize(pageBuilder: PageBuilder) {
+	return pageBuilder.frame.evaluate(() => ({
+		width: Math.max(document.documentElement.offsetWidth, document.body.scrollWidth),
+		height: Math.max(document.documentElement.offsetHeight, document.body.scrollHeight),
+	}))
+}
+
+/** Expects `pin` at `offset` from the top-left corner of `slice`. */
+async function expectAt(pin: Locator, slice: Locator, offset: { x: number; y: number }) {
+	await expect
+		.poll(async () => {
+			const [pinPosition, slicePosition] = [await pagePosition(pin), await pagePosition(slice)]
+			return [pinPosition.x - slicePosition.x, pinPosition.y - slicePosition.y].map(Math.round)
+		})
+		.toEqual([Math.round(offset.x), Math.round(offset.y)])
+}
+
+/** Expects `pin` at its page ratios. */
+async function expectAtRatios(
+	pin: Locator,
+	pageBuilder: PageBuilder,
+	ratios: { xRatio: number; yRatio: number },
+) {
+	await expect
+		.poll(async () => {
+			const [pinPosition, size] = [await pagePosition(pin), await documentSize(pageBuilder)]
+			return [
+				Math.round(pinPosition.x - ratios.xRatio * size.width),
+				Math.round(pinPosition.y - ratios.yRatio * size.height),
+			]
+		})
+		.toEqual([0, 0])
+}

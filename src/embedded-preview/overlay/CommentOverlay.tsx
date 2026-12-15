@@ -11,11 +11,11 @@ import {
 	draftPinIdentity,
 	isCommentOverlayMessage,
 	isScrollToPinMessage,
+	parseSliceAnchor,
 } from "../message-protocol"
 import type {
 	Author,
 	PinIdentity,
-	PinPosition,
 	PostMessage,
 	SubscribeToMessages,
 	ThreadPinData,
@@ -24,26 +24,46 @@ import { Avatar } from "./Avatar"
 import {
 	clamp,
 	getPinDocumentPosition,
+	getPinPoint,
 	getPinRect,
-	getPinRectFromPosition,
+	getPinRectFromPoint,
+	getSliceAnchorAt,
 	isFullyVisible,
 	isVisible,
+	measureAnchorSlice,
 	measureDocument,
 } from "./comment-overlay-geometry"
-import type { DocumentSize } from "./comment-overlay-geometry"
+import type { DocumentSize, PinPlacement, Point } from "./comment-overlay-geometry"
+import type { SliceMarkerRange, SliceRect } from "./slice-overlay-geometry"
+import { useStableCallback } from "./useStableCallback"
 
 interface CommentOverlayProps {
+	ranges: SliceMarkerRange[]
+	layout: EventTarget
 	uiScale: number
 	subscribeToMessages: SubscribeToMessages
 	postMessage: PostMessage
 }
 
 export function CommentOverlay(props: CommentOverlayProps) {
-	const { uiScale, subscribeToMessages, postMessage } = props
+	const { ranges, layout, uiScale, subscribeToMessages, postMessage } = props
 	const state = useCommentOverlayState(subscribeToMessages)
-	const { placementEnabled, pins, draftAuthor, selectedThreadId, draftPin } = state
+	const { placementEnabled, pins, draftAuthor, selectedThreadId, draftPin, documentSliceIds } =
+		state
 
 	const documentSize = useDocumentSize()
+	const sliceRects = useAnchorSliceRects(
+		draftPin ? [...pins, draftPin] : pins,
+		documentSliceIds,
+		ranges,
+		layout,
+	)
+	const getPoint = (placement: PinPlacement) =>
+		getPinPoint(
+			placement,
+			placement.anchor && sliceRects.get(placement.anchor.sliceId),
+			documentSize,
+		)
 
 	const selectedPin = getSelectedPinIdentity(state)
 
@@ -55,6 +75,7 @@ export function CommentOverlay(props: CommentOverlayProps) {
 				<PlacementLayer
 					draftAuthor={draftAuthor}
 					draftPin={draftPin}
+					documentSliceIds={documentSliceIds}
 					uiScale={uiScale}
 					postMessage={postMessage}
 				/>
@@ -65,6 +86,7 @@ export function CommentOverlay(props: CommentOverlayProps) {
 					pin={pin}
 					selected={!draftPin && pin.threadId === selectedThreadId}
 					subscribeToMessages={subscribeToMessages}
+					point={getPoint(pin)}
 					documentSize={documentSize}
 					uiScale={uiScale}
 					postMessage={postMessage}
@@ -72,7 +94,7 @@ export function CommentOverlay(props: CommentOverlayProps) {
 			))}
 			{draftPin && draftAuthor && (
 				<DraftPin
-					position={draftPin}
+					point={getPoint(draftPin)}
 					author={draftAuthor}
 					documentSize={documentSize}
 					uiScale={uiScale}
@@ -85,13 +107,14 @@ export function CommentOverlay(props: CommentOverlayProps) {
 
 interface PlacementLayerProps {
 	draftAuthor: Author | undefined
-	draftPin: PinPosition | undefined
+	draftPin: PinPlacement | undefined
+	documentSliceIds: string[] | undefined
 	uiScale: number
 	postMessage: PostMessage
 }
 
 function PlacementLayer(props: PlacementLayerProps) {
-	const { draftAuthor, draftPin, uiScale, postMessage } = props
+	const { draftAuthor, draftPin, documentSliceIds, uiScale, postMessage } = props
 
 	const [cursorPosition, setCursorPosition] = useState<{ left: number; top: number }>()
 
@@ -103,17 +126,25 @@ function PlacementLayer(props: PlacementLayerProps) {
 			return
 		}
 
-		const { width, height } = measureDocument()
+		const documentSize = measureDocument()
+		const { width, height } = documentSize
 		if (width === 0 || height === 0) return
 
-		const position = {
-			xRatio: clamp(event.pageX / width),
-			yRatio: clamp(event.pageY / height),
-		}
+		// The placement layer covers the page: find what was clicked beneath it.
+		const overlay = (event.currentTarget.getRootNode() as ShadowRoot).host
+		const target = document
+			.elementsFromPoint(event.clientX, event.clientY)
+			.find((element) => element !== overlay)
+		const point = { x: event.pageX, y: event.pageY }
 		postMessage({
 			type: "prismic:embedded-preview:place-comment",
-			...position,
-			rect: getPinRectFromPosition(position, uiScale),
+			xRatio: clamp(point.x / width),
+			yRatio: clamp(point.y / height),
+			...point,
+			width,
+			height,
+			...getSliceAnchorAt(target, point, documentSliceIds),
+			rect: getPinRectFromPoint(point, uiScale, documentSize),
 		})
 	}
 
@@ -158,16 +189,17 @@ function CursorPin(props: CursorPinProps) {
 }
 
 interface ThreadPinProps {
-	pin: ThreadPinData
+	pin: PlacedThreadPin
 	selected: boolean
 	subscribeToMessages: SubscribeToMessages
+	point: Point
 	documentSize: DocumentSize
 	uiScale: number
 	postMessage: PostMessage
 }
 
 function ThreadPin(props: ThreadPinProps) {
-	const { pin, selected, documentSize, uiScale, postMessage, subscribeToMessages } = props
+	const { pin, selected, point, documentSize, uiScale, postMessage, subscribeToMessages } = props
 
 	const pinRef = useRef<HTMLButtonElement>(null)
 	const identity = useMemo(
@@ -175,7 +207,7 @@ function ThreadPin(props: ThreadPinProps) {
 		[pin.threadId],
 	)
 
-	useScrollToThreadPin(pinRef, pin, subscribeToMessages)
+	useScrollToThreadPin(pinRef, pin.threadId, point, subscribeToMessages)
 
 	function handleClick(event: TargetedMouseEvent<HTMLButtonElement>) {
 		event.stopPropagation()
@@ -215,7 +247,7 @@ function ThreadPin(props: ThreadPinProps) {
 		<>
 			<Pin
 				pinRef={pinRef}
-				position={pin}
+				point={point}
 				author={pin.author}
 				documentSize={documentSize}
 				uiScale={uiScale}
@@ -234,7 +266,7 @@ function ThreadPin(props: ThreadPinProps) {
 				<PinPositionReporter
 					pinRef={pinRef}
 					identity={identity}
-					position={pin}
+					point={point}
 					documentSize={documentSize}
 					uiScale={uiScale}
 					postMessage={postMessage}
@@ -245,7 +277,7 @@ function ThreadPin(props: ThreadPinProps) {
 }
 
 interface DraftPinProps {
-	position: PinPosition
+	point: Point
 	author: Author
 	documentSize: DocumentSize
 	uiScale: number
@@ -253,7 +285,7 @@ interface DraftPinProps {
 }
 
 function DraftPin(props: DraftPinProps) {
-	const { position, author, documentSize, uiScale, postMessage } = props
+	const { point, author, documentSize, uiScale, postMessage } = props
 
 	const pinRef = useRef<HTMLButtonElement>(null)
 
@@ -261,7 +293,7 @@ function DraftPin(props: DraftPinProps) {
 		<>
 			<Pin
 				pinRef={pinRef}
-				position={position}
+				point={point}
 				author={author}
 				documentSize={documentSize}
 				uiScale={uiScale}
@@ -271,7 +303,7 @@ function DraftPin(props: DraftPinProps) {
 			<PinPositionReporter
 				pinRef={pinRef}
 				identity={draftPinIdentity}
-				position={position}
+				point={point}
 				documentSize={documentSize}
 				uiScale={uiScale}
 				postMessage={postMessage}
@@ -282,7 +314,7 @@ function DraftPin(props: DraftPinProps) {
 
 interface PinProps {
 	pinRef: RefObject<HTMLButtonElement | null>
-	position: PinPosition
+	point: Point
 	author: Author
 	documentSize: DocumentSize
 	uiScale: number
@@ -300,9 +332,9 @@ interface PinProps {
 }
 
 function Pin(props: PinProps) {
-	const { pinRef, position, author, documentSize, uiScale, dimmed, ...rest } = props
+	const { pinRef, point, author, documentSize, uiScale, dimmed, ...rest } = props
 
-	const { left, top } = getPinDocumentPosition(position, uiScale, documentSize)
+	const { left, top } = getPinDocumentPosition(point, uiScale, documentSize)
 
 	return (
 		<button
@@ -317,12 +349,15 @@ function Pin(props: PinProps) {
 	)
 }
 
+type PlacedThreadPin = ThreadPinData & PinPlacement
+
 type CommentOverlayState = {
 	placementEnabled: boolean
-	pins: ThreadPinData[]
+	pins: PlacedThreadPin[]
 	draftAuthor?: Author
 	selectedThreadId?: string
-	draftPin?: PinPosition
+	draftPin?: PinPlacement
+	documentSliceIds?: string[]
 }
 
 function getSelectedPinIdentity(state: CommentOverlayState): PinIdentity | undefined {
@@ -343,7 +378,14 @@ function useCommentOverlayState(subscribeToMessages: SubscribeToMessages) {
 
 	useLayoutEffect(() => {
 		return subscribeToMessages(({ data }) => {
-			if (isCommentOverlayMessage(data)) setState(data)
+			if (!isCommentOverlayMessage(data)) return
+
+			const { draftPin } = data
+			setState({
+				...data,
+				pins: data.pins.map((pin) => ({ ...pin, anchor: parseSliceAnchor(pin) })),
+				draftPin: draftPin && { ...draftPin, anchor: parseSliceAnchor(draftPin) },
+			})
 		})
 	}, [subscribeToMessages])
 
@@ -362,38 +404,39 @@ function useDismissOnClick(pin: PinIdentity | undefined, postMessage: PostMessag
 
 function useScrollToThreadPin(
 	pinRef: RefObject<HTMLButtonElement | null>,
-	pin: ThreadPinData,
+	threadId: string,
+	point: Point,
 	subscribeToMessages: SubscribeToMessages,
 ) {
+	const scrollToPin = useStableCallback(() => {
+		if (!pinRef.current) return
+		if (isFullyVisible(pinRef.current)) return
+
+		window.scrollTo({
+			top: Math.max(0, point.y - window.innerHeight / 2),
+			left: Math.max(0, point.x - window.innerWidth / 2),
+			behavior: "smooth",
+		})
+	})
+
 	useLayoutEffect(() => {
 		return subscribeToMessages(({ data }) => {
-			if (!isScrollToPinMessage(data) || data.threadId !== pin.threadId) return
-			if (!pinRef.current) return
-			if (isFullyVisible(pinRef.current)) return
-
-			const { width, height } = measureDocument()
-			if (width === 0 || height === 0) return
-
-			window.scrollTo({
-				top: Math.max(0, pin.yRatio * height - window.innerHeight / 2),
-				left: Math.max(0, pin.xRatio * width - window.innerWidth / 2),
-				behavior: "smooth",
-			})
+			if (isScrollToPinMessage(data) && data.threadId === threadId) scrollToPin()
 		})
-	}, [pin, pinRef, subscribeToMessages])
+	}, [threadId, scrollToPin, subscribeToMessages])
 }
 
 interface PinPositionReporterProps {
 	pinRef: RefObject<HTMLButtonElement | null>
 	identity: PinIdentity
-	position: PinPosition
+	point: Point
 	documentSize: DocumentSize
 	uiScale: number
 	postMessage: PostMessage
 }
 
 function PinPositionReporter(props: PinPositionReporterProps) {
-	const { pinRef, identity, position, documentSize, uiScale, postMessage } = props
+	const { pinRef, identity, point, documentSize, uiScale, postMessage } = props
 
 	const reportPosition = useCallback(() => {
 		if (!pinRef.current) return
@@ -408,8 +451,8 @@ function PinPositionReporter(props: PinPositionReporterProps) {
 
 	useLayoutEffect(reportPosition, [
 		reportPosition,
-		position.xRatio,
-		position.yRatio,
+		point.x,
+		point.y,
 		documentSize.width,
 		documentSize.height,
 		uiScale,
@@ -459,4 +502,54 @@ function useDocumentSize() {
 	}, [])
 
 	return documentSize
+}
+
+/** Measures the slices that anchor `pins`, again whenever `layout` fires. */
+function useAnchorSliceRects(
+	pins: PinPlacement[],
+	documentSliceIds: string[] | undefined,
+	ranges: SliceMarkerRange[],
+	layout: EventTarget,
+) {
+	const [rects, setRects] = useState<ReadonlyMap<string, SliceRect>>(new Map())
+	const sliceIds = [...new Set(pins.flatMap((pin) => (pin.anchor ? [pin.anchor.sliceId] : [])))]
+		.filter((sliceId) => documentSliceIds?.includes(sliceId))
+		.sort()
+	const sliceIdsKey = JSON.stringify(sliceIds)
+
+	useLayoutEffect(() => {
+		const ids: string[] = JSON.parse(sliceIdsKey)
+
+		function updateRects() {
+			const next = new Map<string, SliceRect>()
+			for (const sliceId of ids) {
+				const rect = measureAnchorSlice(sliceId, ids, ranges)
+				if (rect) next.set(sliceId, rect)
+			}
+			setRects((current) => (isSameRects(current, next) ? current : next))
+		}
+
+		updateRects()
+		if (ids.length === 0) return
+		layout.addEventListener("change", updateRects)
+		return () => layout.removeEventListener("change", updateRects)
+	}, [sliceIdsKey, ranges, layout])
+
+	return rects
+}
+
+function isSameRects(a: ReadonlyMap<string, SliceRect>, b: ReadonlyMap<string, SliceRect>) {
+	if (a.size !== b.size) return false
+	for (const [sliceId, rect] of a) {
+		const other = b.get(sliceId)
+		if (
+			!other ||
+			rect.top !== other.top ||
+			rect.left !== other.left ||
+			rect.width !== other.width ||
+			rect.height !== other.height
+		)
+			return false
+	}
+	return true
 }

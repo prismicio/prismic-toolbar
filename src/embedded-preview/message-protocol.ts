@@ -36,6 +36,24 @@ const authorSchema = z.object({
 	avatarUrl: z.optional(z.string()),
 })
 
+// Pins keep their page ratios next to it: they fall back to them when the slice cannot anchor them.
+const sliceAnchorSchema = z.object({
+	sliceId: nonemptyStringSchema,
+	sliceX: z.number(),
+	sliceY: z.number(),
+	sliceWidth: z.number().check(z.gt(0)),
+	sliceHeight: z.number().check(z.gt(0)),
+	sliceXRatio: ratioSchema,
+	sliceYRatio: ratioSchema,
+})
+export type SliceAnchor = z.infer<typeof sliceAnchorSchema>
+
+/** Reads a pin's slice anchor on its own, so a malformed one only loses the anchor. */
+export function parseSliceAnchor(pin: object): SliceAnchor | undefined {
+	const result = z.safeParse(sliceAnchorSchema, pin)
+	return result.success ? result.data : undefined
+}
+
 const threadPinSchema = z.object({
 	threadId: nonemptyStringSchema,
 	author: authorSchema,
@@ -79,7 +97,6 @@ const draftPinSchema = z.object({
 	xRatio: ratioSchema,
 	yRatio: ratioSchema,
 })
-export type PinPosition = z.infer<typeof draftPinSchema>
 
 const commentOverlayMessageSchema = z.object({
 	type: z.literal(setCommentOverlayMessageType),
@@ -88,6 +105,8 @@ const commentOverlayMessageSchema = z.object({
 	draftAuthor: z.optional(authorSchema),
 	selectedThreadId: z.optional(z.string()),
 	draftPin: z.optional(draftPinSchema),
+	// Slice IDs of the previewed document. Only these slices anchor comments.
+	documentSliceIds: z.optional(z.array(z.string())),
 })
 
 const scrollToPinMessageSchema = z.object({
@@ -133,8 +152,13 @@ type PlaceCommentMessage = {
 	type: typeof placeCommentMessageType
 	xRatio: number
 	yRatio: number
+	/** The click in page CSS pixels, before the pin is moved to fit the page. */
+	x: number
+	y: number
+	width: number
+	height: number
 	rect: PinRect
-}
+} & Partial<SliceAnchor>
 type SelectSliceMessage = {
 	type: typeof selectSliceMessageType
 	sliceId: string

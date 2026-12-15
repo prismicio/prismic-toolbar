@@ -7,19 +7,20 @@ import type { MessageHandler, PostMessage, SubscribeToMessages } from "../messag
 import { scrollToSlice } from "./scroll-to-slice"
 import { findSliceAtElement } from "./slice-overlay-geometry"
 import type { Slice } from "./slice-overlay-geometry"
-import { useSliceRect, useSlices } from "./useSlices"
+import { useSliceRect } from "./useSlices"
 import { useStableCallback } from "./useStableCallback"
 
 interface SliceOverlayProps {
+	slices: Slice[]
+	layout: EventTarget
 	postMessage: PostMessage
 	subscribeToMessages: SubscribeToMessages
 	uiScale: number
 }
 
 export function SliceOverlay(props: SliceOverlayProps) {
-	const { postMessage, subscribeToMessages, uiScale } = props
+	const { slices, layout, postMessage, subscribeToMessages, uiScale } = props
 
-	const { slices, layout } = useSlices(subscribeToMessages)
 	const { selectedSliceId, readOnly, agentEnabled } = useSliceOverlayState(subscribeToMessages)
 
 	const selectedSlice = useSelectedSlice(slices, selectedSliceId)
