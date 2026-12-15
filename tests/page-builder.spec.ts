@@ -292,7 +292,7 @@ test.describe("push", () => {
 		await layer.click({ position: { x: 10, y: 10 } })
 		await expect(draft).toHaveCount(0)
 
-		await secondSlice.scrollIntoViewIfNeeded()
+		await pageBuilder.preview.getByText("Second slice").scrollIntoViewIfNeeded()
 		const text = (await pageBuilder.preview.getByText("Second slice").boundingBox())!
 		await page.mouse.click(text.x + 10, text.y + 10)
 		await expect(draft).toBeVisible()
