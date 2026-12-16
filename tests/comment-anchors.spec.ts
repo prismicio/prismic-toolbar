@@ -1,5 +1,5 @@
-// How a pin anchored to a slice follows it as the slice changes. Each case compares where the content
-// under the pin moves with where the pin goes, and with the rule the toolbar did not pick.
+// How a pin anchored to a slice follows it as the slice changes: it keeps its ratios of the slice.
+// Each case compares where the content under the pin moves with where the pin goes.
 import { expect, test } from "@playwright/test"
 
 import { getSliceAnchorPoint } from "../src/embedded-preview/overlay/comment-overlay-geometry"
@@ -45,8 +45,9 @@ test("stays on the same line of text that wraps on mobile", () => {
 	// Pixel offsets would point at the first lines, beside the text, at (320, 150).
 })
 
-test("stays in place when a slice grows below it", () => {
-	// Content added at the end of the slice moves nothing above it.
+test("keeps its ratio of the height when a slice grows below it", () => {
+	// Content added at the end of the slice moves nothing above it, but the pin moves down with the
+	// slice height: an accepted trade-off for a rule that resizes predictably.
 	const pin = getSliceAnchorPoint(anchor(320, 100, 1280, 1000), {
 		left: 0,
 		top: 400,
@@ -54,8 +55,18 @@ test("stays in place when a slice grows below it", () => {
 		height: 2000,
 	})
 
-	expect(pin).toEqual({ x: 320, y: 500 })
-	// Ratios would move the pin 100 pixels down, to (320, 600).
+	expect(pin).toEqual({ x: 320, y: 600 })
+	// Pixel offsets would leave the pin on its content, at (320, 500).
+})
+
+test("moves continuously as the slice width changes", () => {
+	// One pixel narrower moves the pin by a fraction of a pixel, whatever the height did.
+	const slice = { left: 0, top: 0, width: 1280, height: 2000 }
+	const wide = getSliceAnchorPoint(anchor(320, 100, 1280, 1000), slice)
+	const narrow = getSliceAnchorPoint(anchor(320, 100, 1280, 1000), { ...slice, width: 1279 })
+
+	expect(narrow.x).toBeCloseTo(wide.x, 0)
+	expect(narrow.y).toBe(wide.y)
 })
 
 test("stays in a slice that shrinks above it", () => {
@@ -66,5 +77,5 @@ test("stays in a slice that shrinks above it", () => {
 		height: 500,
 	})
 
-	expect(pin).toEqual({ x: 320, y: 500 })
+	expect(pin).toEqual({ x: 320, y: 450 })
 })

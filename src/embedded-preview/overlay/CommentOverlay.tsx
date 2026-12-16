@@ -23,6 +23,7 @@ import type {
 import { Avatar } from "./Avatar"
 import {
 	clamp,
+	findAnchorSliceRange,
 	getPinDocumentPosition,
 	getPinPoint,
 	getPinRect,
@@ -30,11 +31,11 @@ import {
 	getSliceAnchorAt,
 	isFullyVisible,
 	isVisible,
-	measureAnchorSlice,
 	measureDocument,
 } from "./comment-overlay-geometry"
 import type { DocumentSize, PinPlacement, Point } from "./comment-overlay-geometry"
-import type { SliceMarkerRange, SliceRect } from "./slice-overlay-geometry"
+import type { SliceMarkerRange } from "./slice-overlay-geometry"
+import { useSliceRect } from "./useSlices"
 import { useStableCallback } from "./useStableCallback"
 
 interface CommentOverlayProps {
@@ -52,18 +53,8 @@ export function CommentOverlay(props: CommentOverlayProps) {
 		state
 
 	const documentSize = useDocumentSize()
-	const sliceRects = useAnchorSliceRects(
-		draftPin ? [...pins, draftPin] : pins,
-		documentSliceIds,
-		ranges,
-		layout,
-	)
-	const getPoint = (placement: PinPlacement) =>
-		getPinPoint(
-			placement,
-			placement.anchor && sliceRects.get(placement.anchor.sliceId),
-			documentSize,
-		)
+	const getAnchorRange = (placement: PinPlacement) =>
+		placement.anchor && findAnchorSliceRange(placement.anchor.sliceId, documentSliceIds, ranges)
 
 	const selectedPin = getSelectedPinIdentity(state)
 
@@ -76,6 +67,7 @@ export function CommentOverlay(props: CommentOverlayProps) {
 					draftAuthor={draftAuthor}
 					draftPin={draftPin}
 					documentSliceIds={documentSliceIds}
+					ranges={ranges}
 					uiScale={uiScale}
 					postMessage={postMessage}
 				/>
@@ -86,7 +78,8 @@ export function CommentOverlay(props: CommentOverlayProps) {
 					pin={pin}
 					selected={!draftPin && pin.threadId === selectedThreadId}
 					subscribeToMessages={subscribeToMessages}
-					point={getPoint(pin)}
+					anchorRange={getAnchorRange(pin)}
+					layout={layout}
 					documentSize={documentSize}
 					uiScale={uiScale}
 					postMessage={postMessage}
@@ -94,7 +87,9 @@ export function CommentOverlay(props: CommentOverlayProps) {
 			))}
 			{draftPin && draftAuthor && (
 				<DraftPin
-					point={getPoint(draftPin)}
+					placement={draftPin}
+					anchorRange={getAnchorRange(draftPin)}
+					layout={layout}
 					author={draftAuthor}
 					documentSize={documentSize}
 					uiScale={uiScale}
@@ -109,12 +104,13 @@ interface PlacementLayerProps {
 	draftAuthor: Author | undefined
 	draftPin: PinPlacement | undefined
 	documentSliceIds: string[] | undefined
+	ranges: SliceMarkerRange[]
 	uiScale: number
 	postMessage: PostMessage
 }
 
 function PlacementLayer(props: PlacementLayerProps) {
-	const { draftAuthor, draftPin, documentSliceIds, uiScale, postMessage } = props
+	const { draftAuthor, draftPin, documentSliceIds, ranges, uiScale, postMessage } = props
 
 	const [cursorPosition, setCursorPosition] = useState<{ left: number; top: number }>()
 
@@ -143,7 +139,7 @@ function PlacementLayer(props: PlacementLayerProps) {
 			...point,
 			width,
 			height,
-			...getSliceAnchorAt(target, point, documentSliceIds),
+			...getSliceAnchorAt(target, point, documentSliceIds, ranges),
 			rect: getPinRectFromPoint(point, uiScale, documentSize),
 		})
 	}
@@ -192,14 +188,18 @@ interface ThreadPinProps {
 	pin: PlacedThreadPin
 	selected: boolean
 	subscribeToMessages: SubscribeToMessages
-	point: Point
+	anchorRange: SliceMarkerRange | undefined
+	layout: EventTarget
 	documentSize: DocumentSize
 	uiScale: number
 	postMessage: PostMessage
 }
 
 function ThreadPin(props: ThreadPinProps) {
-	const { pin, selected, point, documentSize, uiScale, postMessage, subscribeToMessages } = props
+	const { pin, selected, anchorRange, layout, documentSize, uiScale } = props
+	const { postMessage, subscribeToMessages } = props
+
+	const point = getPinPoint(pin, useSliceRect(anchorRange, layout), documentSize)
 
 	const pinRef = useRef<HTMLButtonElement>(null)
 	const identity = useMemo(
@@ -277,7 +277,9 @@ function ThreadPin(props: ThreadPinProps) {
 }
 
 interface DraftPinProps {
-	point: Point
+	placement: PinPlacement
+	anchorRange: SliceMarkerRange | undefined
+	layout: EventTarget
 	author: Author
 	documentSize: DocumentSize
 	uiScale: number
@@ -285,7 +287,9 @@ interface DraftPinProps {
 }
 
 function DraftPin(props: DraftPinProps) {
-	const { point, author, documentSize, uiScale, postMessage } = props
+	const { placement, anchorRange, layout, author, documentSize, uiScale, postMessage } = props
+
+	const point = getPinPoint(placement, useSliceRect(anchorRange, layout), documentSize)
 
 	const pinRef = useRef<HTMLButtonElement>(null)
 
@@ -502,54 +506,4 @@ function useDocumentSize() {
 	}, [])
 
 	return documentSize
-}
-
-/** Measures the slices that anchor `pins`, again whenever `layout` fires. */
-function useAnchorSliceRects(
-	pins: PinPlacement[],
-	documentSliceIds: string[] | undefined,
-	ranges: SliceMarkerRange[],
-	layout: EventTarget,
-) {
-	const [rects, setRects] = useState<ReadonlyMap<string, SliceRect>>(new Map())
-	const sliceIds = [...new Set(pins.flatMap((pin) => (pin.anchor ? [pin.anchor.sliceId] : [])))]
-		.filter((sliceId) => documentSliceIds?.includes(sliceId))
-		.sort()
-	const sliceIdsKey = JSON.stringify(sliceIds)
-
-	useLayoutEffect(() => {
-		const ids: string[] = JSON.parse(sliceIdsKey)
-
-		function updateRects() {
-			const next = new Map<string, SliceRect>()
-			for (const sliceId of ids) {
-				const rect = measureAnchorSlice(sliceId, ids, ranges)
-				if (rect) next.set(sliceId, rect)
-			}
-			setRects((current) => (isSameRects(current, next) ? current : next))
-		}
-
-		updateRects()
-		if (ids.length === 0) return
-		layout.addEventListener("change", updateRects)
-		return () => layout.removeEventListener("change", updateRects)
-	}, [sliceIdsKey, ranges, layout])
-
-	return rects
-}
-
-function isSameRects(a: ReadonlyMap<string, SliceRect>, b: ReadonlyMap<string, SliceRect>) {
-	if (a.size !== b.size) return false
-	for (const [sliceId, rect] of a) {
-		const other = b.get(sliceId)
-		if (
-			!other ||
-			rect.top !== other.top ||
-			rect.left !== other.left ||
-			rect.width !== other.width ||
-			rect.height !== other.height
-		)
-			return false
-	}
-	return true
 }

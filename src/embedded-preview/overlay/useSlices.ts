@@ -20,7 +20,8 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 		let observed = new Set<Element>()
 
 		const notifyLayoutChange = () => layout.dispatchEvent(new Event("change"))
-		// Any slice resizing can move the highlighted ones.
+		// Any slice resizing can move the highlighted slices and the anchored comments, even when the
+		// editor describes no slices, as in shared previews.
 		const resizeObserver = new ResizeObserver(notifyLayoutChange)
 
 		function updateElements() {
@@ -40,7 +41,7 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 			const next = new Set([
 				document.body,
 				document.documentElement,
-				...nextSlices.flatMap((slice) => slice.elements),
+				...nextRanges.flatMap((range) => range.elements),
 			])
 
 			for (const element of observed) {
@@ -87,20 +88,21 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 	return { slices, ranges, layout }
 }
 
-/** Measures a highlighted slice, again whenever `layout` fires. */
-export function useSliceRect(slice: Slice, layout: EventTarget) {
+/** Measures a slice marker range, again whenever `layout` fires. */
+export function useSliceRect(range: SliceMarkerRange | undefined, layout: EventTarget) {
 	const [rect, setRect] = useState<SliceRect>()
 
 	useLayoutEffect(() => {
 		function updateRect() {
-			const next = measureSliceMarkerRange(slice)
+			const next = range && measureSliceMarkerRange(range)
 			setRect((rect) => (rect && next && isSameRect(rect, next) ? rect : next))
 		}
 
 		updateRect()
+		if (!range) return
 		layout.addEventListener("change", updateRect)
 		return () => layout.removeEventListener("change", updateRect)
-	}, [slice, layout])
+	}, [range, layout])
 
 	return rect
 }

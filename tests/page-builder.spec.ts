@@ -429,6 +429,66 @@ test.describe("push", () => {
 		await expectAtRatios(pin("anchored"), pageBuilder, pins.anchored)
 	})
 
+	test("follows a slice that resizes when the editor sends no slices", async ({
+		page,
+		doc,
+		pageBuilder,
+	}) => {
+		// Like a shared preview: no slices to edit, and only the test shows comments.
+		await page.addInitScript(() => {
+			if (window.name !== "prismic:embedded-preview") return
+			const blocked = [
+				"prismic:embedded-preview:set-slices",
+				"prismic:embedded-preview:set-comment-overlay",
+			]
+			const listener = (event: MessageEvent) => {
+				if (blocked.includes(event.data?.type) && !event.data.test) event.stopImmediatePropagation()
+			}
+			addEventListener("message", listener, { capture: true })
+		})
+		await pageBuilder.open(doc, { mode: "push" })
+		const [first, second] = doc.content.slices.map((slice) => `text_block$${slice.id}`)
+		const secondSlice = pageBuilder.preview.locator("section", { hasText: "Second slice" })
+		// The slice resizes, the page does not.
+		await pageBuilder.frame.evaluate(
+			() => (document.querySelector("main")!.style.height = "4000px"),
+		)
+		const slice = await pagePosition(secondSlice)
+		await postToPreview(page, {
+			type: "prismic:embedded-preview:set-comment-overlay",
+			test: true,
+			placementEnabled: false,
+			documentSliceIds: [first, second],
+			pins: [
+				{
+					threadId: "anchored",
+					author: { id: "anchored", name: "anchored" },
+					resolved: false,
+					xRatio: 0.1,
+					yRatio: 0.1,
+					sliceId: second,
+					sliceX: 100,
+					sliceY: slice.height / 2,
+					sliceWidth: slice.width,
+					sliceHeight: slice.height,
+					sliceXRatio: 100 / slice.width,
+					sliceYRatio: 0.5,
+				},
+			],
+		})
+		const pin = pageBuilder.preview.getByRole("button", { name: "Open comment by anchored" })
+		await expectAt(pin, secondSlice, { x: 100, y: slice.height / 2 })
+		const size = await documentSize(pageBuilder)
+
+		await secondSlice.evaluate((section, height) => {
+			section.style.minHeight = `${height}px`
+		}, slice.height * 2)
+
+		expect((await pagePosition(secondSlice)).height).toBeGreaterThan(slice.height)
+		expect(await documentSize(pageBuilder)).toEqual(size)
+		await expectAt(pin, secondSlice, { x: 100, y: (await pagePosition(secondSlice)).height / 2 })
+	})
+
 	test("a website tab follows the editor's edits", async ({
 		context,
 		repository,
