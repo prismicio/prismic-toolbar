@@ -6,12 +6,12 @@ import type { SliceMarkerRange, SliceRect } from "./slice-overlay-geometry"
 const boundaryPadding = 4
 const pinSize = 32
 
-export interface PinPoint {
+export interface PinDocumentPosition {
 	left: number
 	top: number
 }
 
-export function getPlacement(
+export function getPinPosition(
 	event: MouseEvent,
 	ranges: SliceMarkerRange[],
 ): PinPosition | undefined {
@@ -60,7 +60,7 @@ export function getPinDocumentPosition(
 	position: PinPosition,
 	uiScale: number,
 	{ width, height, slices }: PinLayout,
-): PinPoint {
+): PinDocumentPosition {
 	const renderedPinSize = pinSize * uiScale
 	const maxLeft = Math.max(boundaryPadding, width - renderedPinSize - boundaryPadding)
 	const maxTop = Math.max(boundaryPadding, height - renderedPinSize - boundaryPadding)

@@ -24,15 +24,15 @@ import type {
 import { Avatar } from "./Avatar"
 import {
 	getAnchoredRanges,
-	getPlacement,
 	getPinDocumentPosition,
+	getPinPosition,
 	getPinRect,
 	getPinRectFromPosition,
 	isFullyVisible,
 	isVisible,
 	measurePinLayout,
 } from "./comment-overlay-geometry"
-import type { PinPoint, PinLayout } from "./comment-overlay-geometry"
+import type { PinDocumentPosition, PinLayout } from "./comment-overlay-geometry"
 import type { SliceMarkerRange } from "./slice-overlay-geometry"
 import { isSameRect } from "./useSlices"
 
@@ -110,7 +110,7 @@ function PlacementLayer(props: PlacementLayerProps) {
 			return
 		}
 
-		const position = getPlacement(event, ranges)
+		const position = getPinPosition(event, ranges)
 		if (!position) return
 		postMessage({
 			type: "prismic:embedded-preview:place-comment",
@@ -161,7 +161,7 @@ function CursorPin(props: CursorPinProps) {
 
 interface ThreadPinProps {
 	pin: ThreadPinData
-	position: PinPoint
+	position: PinDocumentPosition
 	selected: boolean
 	subscribeToMessages: SubscribeToMessages
 	uiScale: number
@@ -244,7 +244,7 @@ function ThreadPin(props: ThreadPinProps) {
 }
 
 interface DraftPinProps {
-	position: PinPoint
+	position: PinDocumentPosition
 	author: Author
 	uiScale: number
 	postMessage: PostMessage
@@ -271,7 +271,7 @@ function DraftPin(props: DraftPinProps) {
 
 interface PinProps {
 	pinRef: RefObject<HTMLButtonElement | null>
-	position: PinPoint
+	position: PinDocumentPosition
 	author: Author
 	dimmed?: boolean
 	disabled?: boolean
@@ -423,7 +423,7 @@ function useScrollToThreadPin(
 interface PinPositionReporterProps {
 	pinRef: RefObject<HTMLButtonElement | null>
 	identity: PinIdentity
-	position: PinPoint
+	position: PinDocumentPosition
 	uiScale: number
 	postMessage: PostMessage
 }
