@@ -1,20 +1,14 @@
-import type {
-	RefObject,
-	TargetedEvent,
-	TargetedFocusEvent,
-	TargetedKeyboardEvent,
-	TargetedMouseEvent,
-} from "preact"
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks"
+import type { RefObject, TargetedEvent, TargetedKeyboardEvent, TargetedMouseEvent } from "preact"
+import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks"
 
 import {
 	draftPinIdentity,
+	hasSliceAnchor,
 	isCommentOverlayMessage,
 	isScrollToPinMessage,
 } from "../message-protocol"
 import type {
 	Author,
-	PinIdentity,
 	PinPosition,
 	PostMessage,
 	SubscribeToMessages,
@@ -22,37 +16,39 @@ import type {
 } from "../message-protocol"
 import { Avatar } from "./Avatar"
 import {
-	clamp,
+	getPlacement,
 	getPinDocumentPosition,
 	getPinRect,
 	getPinRectFromPosition,
 	isFullyVisible,
 	isVisible,
-	measureDocument,
+	measurePinLayout,
 } from "./comment-overlay-geometry"
-import type { DocumentSize } from "./comment-overlay-geometry"
+import type { PinPoint, PinLayout } from "./comment-overlay-geometry"
+import type { SliceMarkers } from "./slice-overlay-geometry"
+import { isSameRect } from "./useSlices"
 
 interface CommentOverlayProps {
+	markersRef: RefObject<SliceMarkers>
+	layout: EventTarget
 	uiScale: number
 	subscribeToMessages: SubscribeToMessages
 	postMessage: PostMessage
 }
 
 export function CommentOverlay(props: CommentOverlayProps) {
-	const { uiScale, subscribeToMessages, postMessage } = props
-	const state = useCommentOverlayState(subscribeToMessages)
+	const { uiScale, subscribeToMessages, postMessage, markersRef, layout } = props
+	const overlay = useCommentOverlayState(subscribeToMessages, markersRef, layout)
+	if (!overlay) return null
+	const { state, pinLayout } = overlay
 	const { placementEnabled, pins, draftAuthor, selectedThreadId, draftPin } = state
-
-	const documentSize = useDocumentSize()
-
-	const selectedPin = getSelectedPinIdentity(state)
-
-	useDismissOnClick(placementEnabled ? undefined : selectedPin, postMessage)
+	const pinProps = { placementEnabled, subscribeToMessages, uiScale, postMessage }
 
 	return (
 		<>
 			{placementEnabled && (
 				<PlacementLayer
+					markersRef={markersRef}
 					draftAuthor={draftAuthor}
 					draftPin={draftPin}
 					uiScale={uiScale}
@@ -60,23 +56,21 @@ export function CommentOverlay(props: CommentOverlayProps) {
 				/>
 			)}
 			{pins.map((pin) => (
-				<ThreadPin
+				<Pin
+					{...pinProps}
 					key={pin.threadId}
-					pin={pin}
+					thread={pin}
+					author={pin.author}
+					position={getPinDocumentPosition(pin, uiScale, pinLayout)}
 					selected={!draftPin && pin.threadId === selectedThreadId}
-					subscribeToMessages={subscribeToMessages}
-					documentSize={documentSize}
-					uiScale={uiScale}
-					postMessage={postMessage}
 				/>
 			))}
 			{draftPin && draftAuthor && (
-				<DraftPin
-					position={draftPin}
+				<Pin
+					{...pinProps}
+					selected
+					position={getPinDocumentPosition(draftPin, uiScale, pinLayout)}
 					author={draftAuthor}
-					documentSize={documentSize}
-					uiScale={uiScale}
-					postMessage={postMessage}
 				/>
 			)}
 		</>
@@ -84,6 +78,7 @@ export function CommentOverlay(props: CommentOverlayProps) {
 }
 
 interface PlacementLayerProps {
+	markersRef: RefObject<SliceMarkers>
 	draftAuthor: Author | undefined
 	draftPin: PinPosition | undefined
 	uiScale: number
@@ -91,7 +86,7 @@ interface PlacementLayerProps {
 }
 
 function PlacementLayer(props: PlacementLayerProps) {
-	const { draftAuthor, draftPin, uiScale, postMessage } = props
+	const { draftAuthor, draftPin, uiScale, postMessage, markersRef } = props
 
 	const [cursorPosition, setCursorPosition] = useState<{ left: number; top: number }>()
 
@@ -103,13 +98,8 @@ function PlacementLayer(props: PlacementLayerProps) {
 			return
 		}
 
-		const { width, height } = measureDocument()
-		if (width === 0 || height === 0) return
-
-		const position = {
-			xRatio: clamp(event.pageX / width),
-			yRatio: clamp(event.pageY / height),
-		}
+		const position = getPlacement(event, markersRef.current)
+		if (!position) return
 		postMessage({
 			type: "prismic:embedded-preview:place-comment",
 			...position,
@@ -157,28 +147,40 @@ function CursorPin(props: CursorPinProps) {
 	)
 }
 
-interface ThreadPinProps {
-	pin: ThreadPinData
+interface PinProps {
+	placementEnabled: boolean
+	thread?: ThreadPinData
+	author: Author
+	position: PinPoint
 	selected: boolean
 	subscribeToMessages: SubscribeToMessages
-	documentSize: DocumentSize
 	uiScale: number
 	postMessage: PostMessage
 }
 
-function ThreadPin(props: ThreadPinProps) {
-	const { pin, selected, documentSize, uiScale, postMessage, subscribeToMessages } = props
-
+function Pin(props: PinProps) {
+	const {
+		thread,
+		author,
+		selected,
+		placementEnabled,
+		position,
+		uiScale,
+		postMessage,
+		subscribeToMessages,
+	} = props
 	const pinRef = useRef<HTMLButtonElement>(null)
+	const threadId = thread?.threadId
 	const identity = useMemo(
-		() => ({ type: "thread", threadId: pin.threadId }) as const,
-		[pin.threadId],
+		() => (threadId ? ({ type: "thread", threadId } as const) : draftPinIdentity),
+		[threadId],
 	)
 
-	useScrollToThreadPin(pinRef, pin, subscribeToMessages)
+	useScrollToThreadPin(pinRef, threadId, subscribeToMessages)
 
 	function handleClick(event: TargetedMouseEvent<HTMLButtonElement>) {
 		event.stopPropagation()
+		if (identity.type === "draft") return
 
 		if (selected) {
 			postMessage({ type: "prismic:embedded-preview:deselect-pin", pin: identity })
@@ -193,7 +195,7 @@ function ThreadPin(props: ThreadPinProps) {
 	}
 
 	function onEnter(event: TargetedEvent<HTMLButtonElement>) {
-		if (selected) return
+		if (selected || identity.type === "draft") return
 		postMessage({
 			type: "prismic:embedded-preview:show-pin-preview",
 			pin: identity,
@@ -202,115 +204,65 @@ function ThreadPin(props: ThreadPinProps) {
 	}
 
 	function onLeave(event: TargetedEvent<HTMLButtonElement>) {
-		if (!event.currentTarget.matches(":hover, :focus"))
+		if (identity.type === "thread" && !event.currentTarget.matches(":hover, :focus"))
 			postMessage({ type: "prismic:embedded-preview:hide-pin-preview", pin: identity })
 	}
 
 	function onKeyDown(event: TargetedKeyboardEvent<HTMLButtonElement>) {
-		if (event.key === "Escape")
+		if (identity.type === "thread" && event.key === "Escape")
 			postMessage({ type: "prismic:embedded-preview:hide-pin-preview", pin: identity })
 	}
 
-	return (
-		<>
-			<Pin
-				pinRef={pinRef}
-				position={pin}
-				author={pin.author}
-				documentSize={documentSize}
-				uiScale={uiScale}
-				dimmed={pin.resolved && !selected}
-				data-thread-id={pin.threadId}
-				aria-label={`Open comment by ${pin.author.name || pin.author.id}`}
-				aria-pressed={selected}
-				onClick={handleClick}
-				onMouseEnter={onEnter}
-				onMouseLeave={onLeave}
-				onFocus={onEnter}
-				onBlur={onLeave}
-				onKeyDown={onKeyDown}
-			/>
-			{selected && (
-				<PinPositionReporter
-					pinRef={pinRef}
-					identity={identity}
-					position={pin}
-					documentSize={documentSize}
-					uiScale={uiScale}
-					postMessage={postMessage}
-				/>
-			)}
-		</>
-	)
-}
+	useLayoutEffect(() => {
+		if (!selected) return
 
-interface DraftPinProps {
-	position: PinPosition
-	author: Author
-	documentSize: DocumentSize
-	uiScale: number
-	postMessage: PostMessage
-}
+		function reportPosition() {
+			if (!pinRef.current) return
+			postMessage({
+				type: "prismic:embedded-preview:report-selected-pin-position",
+				pin: identity,
+				rect: getPinRect(pinRef.current),
+				visible: isVisible(pinRef.current),
+			})
+		}
 
-function DraftPin(props: DraftPinProps) {
-	const { position, author, documentSize, uiScale, postMessage } = props
-
-	const pinRef = useRef<HTMLButtonElement>(null)
-
-	return (
-		<>
-			<Pin
-				pinRef={pinRef}
-				position={position}
-				author={author}
-				documentSize={documentSize}
-				uiScale={uiScale}
-				aria-label="New comment"
-				disabled
-			/>
-			<PinPositionReporter
-				pinRef={pinRef}
-				identity={draftPinIdentity}
-				position={position}
-				documentSize={documentSize}
-				uiScale={uiScale}
-				postMessage={postMessage}
-			/>
-		</>
-	)
-}
-
-interface PinProps {
-	pinRef: RefObject<HTMLButtonElement | null>
-	position: PinPosition
-	author: Author
-	documentSize: DocumentSize
-	uiScale: number
-	dimmed?: boolean
-	disabled?: boolean
-	onClick?: (event: TargetedMouseEvent<HTMLButtonElement>) => void
-	onMouseEnter?: (event: TargetedMouseEvent<HTMLButtonElement>) => void
-	onMouseLeave?: (event: TargetedMouseEvent<HTMLButtonElement>) => void
-	onFocus?: (event: TargetedFocusEvent<HTMLButtonElement>) => void
-	onBlur?: (event: TargetedFocusEvent<HTMLButtonElement>) => void
-	onKeyDown?: (event: TargetedKeyboardEvent<HTMLButtonElement>) => void
-	"aria-label"?: string
-	"aria-pressed"?: boolean
-	"data-thread-id"?: string
-}
-
-function Pin(props: PinProps) {
-	const { pinRef, position, author, documentSize, uiScale, dimmed, ...rest } = props
-
-	const { left, top } = getPinDocumentPosition(position, uiScale, documentSize)
+		// Let the layout update move the pin first. Reporting stale bounds can close a visible draft.
+		let frame = 0
+		function scheduleReport() {
+			cancelAnimationFrame(frame)
+			frame = requestAnimationFrame(reportPosition)
+		}
+		function dismiss() {
+			postMessage({ type: "prismic:embedded-preview:deselect-pin", pin: identity })
+		}
+		reportPosition()
+		if (!placementEnabled) document.addEventListener("click", dismiss)
+		window.addEventListener("scroll", scheduleReport, true)
+		window.addEventListener("resize", scheduleReport)
+		return () => {
+			cancelAnimationFrame(frame)
+			document.removeEventListener("click", dismiss)
+			window.removeEventListener("scroll", scheduleReport, true)
+			window.removeEventListener("resize", scheduleReport)
+		}
+	}, [selected, placementEnabled, identity, postMessage, position.left, position.top, uiScale])
 
 	return (
 		<button
-			{...rest}
-			ref={pinRef}
 			type="button"
-			className={`pin ${dimmed ? "pin-dimmed" : ""}`}
-			style={{ left: `${left}px`, top: `${top}px` }}
+			ref={pinRef}
+			className={thread?.resolved && !selected ? "pin pin-dimmed" : "pin"}
+			style={{ left: `${position.left}px`, top: `${position.top}px` }}
+			data-thread-id={threadId}
+			disabled={!thread}
+			aria-label={thread ? `Open comment by ${author.name || author.id}` : "New comment"}
+			aria-pressed={thread && selected}
+			onClick={handleClick}
+			onMouseEnter={onEnter}
+			onMouseLeave={onLeave}
+			onFocus={onEnter}
+			onBlur={onLeave}
+			onKeyDown={onKeyDown}
 		>
 			<Avatar name={author.name || author.id} imageUrl={author.avatarUrl} />
 		</button>
@@ -325,138 +277,78 @@ type CommentOverlayState = {
 	draftPin?: PinPosition
 }
 
-function getSelectedPinIdentity(state: CommentOverlayState): PinIdentity | undefined {
-	const { draftPin, draftAuthor, selectedThreadId, pins } = state
-
-	if (draftPin && draftAuthor) return draftPinIdentity
-	if (selectedThreadId === undefined) return
-	if (!pins.some((pin) => pin.threadId === selectedThreadId)) return
-
-	return { type: "thread", threadId: selectedThreadId }
-}
-
-function useCommentOverlayState(subscribeToMessages: SubscribeToMessages) {
-	const [state, setState] = useState<CommentOverlayState>({
-		placementEnabled: false,
-		pins: [],
-	})
+function useCommentOverlayState(
+	subscribeToMessages: SubscribeToMessages,
+	markersRef: RefObject<SliceMarkers>,
+	layout: EventTarget,
+) {
+	const [overlay, setOverlay] = useState<{ state: CommentOverlayState; pinLayout: PinLayout }>()
 
 	useLayoutEffect(() => {
-		return subscribeToMessages(({ data }) => {
-			if (isCommentOverlayMessage(data)) setState(data)
+		let state: CommentOverlayState
+		const sliceIds = new Set<string>()
+		let frame: number | undefined
+		function update() {
+			frame = undefined
+			const pinLayout = measurePinLayout(sliceIds, markersRef.current)
+			setOverlay((current) =>
+				current?.state === state && sameLayout(current.pinLayout, pinLayout)
+					? current
+					: { state, pinLayout },
+			)
+		}
+		function schedule() {
+			if (frame === undefined && state && (state.pins.length || state.draftPin))
+				frame = requestAnimationFrame(update)
+		}
+		const unsubscribe = subscribeToMessages(({ data }) => {
+			if (!isCommentOverlayMessage(data)) return
+			state = data
+			sliceIds.clear()
+			for (const pin of [...state.pins, state.draftPin]) {
+				if (pin && hasSliceAnchor(pin)) sliceIds.add(pin.sliceId)
+			}
+			if (frame !== undefined) cancelAnimationFrame(frame)
+			update()
 		})
-	}, [subscribeToMessages])
+		layout.addEventListener("change", schedule)
+		return () => {
+			unsubscribe()
+			layout.removeEventListener("change", schedule)
+			if (frame !== undefined) cancelAnimationFrame(frame)
+		}
+	}, [subscribeToMessages, markersRef, layout])
 
-	return state
+	return overlay
 }
 
-function useDismissOnClick(pin: PinIdentity | undefined, postMessage: PostMessage) {
-	useLayoutEffect(() => {
-		if (!pin) return
-
-		const deselectPin = () => postMessage({ type: "prismic:embedded-preview:deselect-pin", pin })
-		document.addEventListener("click", deselectPin)
-		return () => document.removeEventListener("click", deselectPin)
-	}, [pin, postMessage])
+function sameLayout(a: PinLayout, b: PinLayout) {
+	if (a.width !== b.width || a.height !== b.height || a.slices.size !== b.slices.size) return false
+	for (const [id, rect] of a.slices) {
+		const other = b.slices.get(id)
+		if (rect !== other && (!rect || !other || !isSameRect(rect, other))) return false
+	}
+	return true
 }
 
 function useScrollToThreadPin(
 	pinRef: RefObject<HTMLButtonElement | null>,
-	pin: ThreadPinData,
+	threadId: string | undefined,
 	subscribeToMessages: SubscribeToMessages,
 ) {
 	useLayoutEffect(() => {
+		if (!threadId) return
 		return subscribeToMessages(({ data }) => {
-			if (!isScrollToPinMessage(data) || data.threadId !== pin.threadId) return
+			if (!isScrollToPinMessage(data) || data.threadId !== threadId) return
 			if (!pinRef.current) return
 			if (isFullyVisible(pinRef.current)) return
 
-			const { width, height } = measureDocument()
-			if (width === 0 || height === 0) return
-
+			const { top, left } = pinRef.current.getBoundingClientRect()
 			window.scrollTo({
-				top: Math.max(0, pin.yRatio * height - window.innerHeight / 2),
-				left: Math.max(0, pin.xRatio * width - window.innerWidth / 2),
+				top: window.scrollY + top - window.innerHeight / 2,
+				left: window.scrollX + left - window.innerWidth / 2,
 				behavior: "smooth",
 			})
 		})
-	}, [pin, pinRef, subscribeToMessages])
-}
-
-interface PinPositionReporterProps {
-	pinRef: RefObject<HTMLButtonElement | null>
-	identity: PinIdentity
-	position: PinPosition
-	documentSize: DocumentSize
-	uiScale: number
-	postMessage: PostMessage
-}
-
-function PinPositionReporter(props: PinPositionReporterProps) {
-	const { pinRef, identity, position, documentSize, uiScale, postMessage } = props
-
-	const reportPosition = useCallback(() => {
-		if (!pinRef.current) return
-
-		postMessage({
-			type: "prismic:embedded-preview:report-selected-pin-position",
-			pin: identity,
-			rect: getPinRect(pinRef.current),
-			visible: isVisible(pinRef.current),
-		})
-	}, [identity, pinRef, postMessage])
-
-	useLayoutEffect(reportPosition, [
-		reportPosition,
-		position.xRatio,
-		position.yRatio,
-		documentSize.width,
-		documentSize.height,
-		uiScale,
-	])
-
-	useLayoutEffect(() => {
-		window.addEventListener("scroll", reportPosition, true)
-		window.addEventListener("resize", reportPosition)
-		return () => {
-			window.removeEventListener("scroll", reportPosition, true)
-			window.removeEventListener("resize", reportPosition)
-		}
-	}, [reportPosition])
-
-	return null
-}
-
-function useDocumentSize() {
-	const [documentSize, setDocumentSize] = useState<DocumentSize>({ width: 0, height: 0 })
-
-	useLayoutEffect(() => {
-		function updateDocumentSize() {
-			const nextDocumentSize = measureDocument()
-			setDocumentSize((currentDocumentSize) => {
-				if (
-					currentDocumentSize.width === nextDocumentSize.width &&
-					currentDocumentSize.height === nextDocumentSize.height
-				) {
-					return currentDocumentSize
-				}
-				return nextDocumentSize
-			})
-		}
-
-		updateDocumentSize()
-
-		const resizeObserver = new ResizeObserver(updateDocumentSize)
-		resizeObserver.observe(document.documentElement)
-		resizeObserver.observe(document.body)
-
-		window.addEventListener("resize", updateDocumentSize)
-
-		return () => {
-			resizeObserver.disconnect()
-			window.removeEventListener("resize", updateDocumentSize)
-		}
-	}, [])
-
-	return documentSize
+	}, [threadId, pinRef, subscribeToMessages])
 }

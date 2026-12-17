@@ -8,6 +8,11 @@ export interface SliceMarkerRange {
 	elements: Element[]
 }
 
+export interface SliceMarkers {
+	ranges: SliceMarkerRange[]
+	byId: Map<string, SliceMarkerRange | undefined>
+}
+
 export interface SliceRect {
 	top: number
 	left: number

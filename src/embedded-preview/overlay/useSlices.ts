@@ -1,13 +1,14 @@
-import { useLayoutEffect, useState } from "preact/hooks"
+import { useLayoutEffect, useRef, useState } from "preact/hooks"
 
 import { isSetSlicesMessage } from "../message-protocol"
 import type { SliceMetadata, SubscribeToMessages } from "../message-protocol"
 import { findSliceMarkerRanges, measureSliceMarkerRange } from "./slice-overlay-geometry"
-import type { Slice, SliceRect } from "./slice-overlay-geometry"
+import type { Slice, SliceMarkers, SliceRect } from "./slice-overlay-geometry"
 
 /** Tracks the editor's slices. `layout` fires when they may have moved: see `useSliceRect`. */
 export function useSlices(subscribeToMessages: SubscribeToMessages) {
 	const [slices, setSlices] = useState<Slice[]>([])
+	const markersRef = useRef<SliceMarkers>({ ranges: [], byId: new Map() })
 	const [layout] = useState(() => new EventTarget())
 
 	useLayoutEffect(() => {
@@ -20,7 +21,14 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 		const resizeObserver = new ResizeObserver(notifyLayoutChange)
 
 		function updateElements() {
-			const nextSlices = findSliceMarkerRanges(document.body).flatMap((range) => {
+			const ranges = findSliceMarkerRanges(document.body)
+			const byId: SliceMarkers["byId"] = new Map()
+			for (const range of ranges) {
+				// A repeated instance is ambiguous even if one copy is hidden.
+				byId.set(range.sliceId, byId.has(range.sliceId) ? undefined : range)
+			}
+			markersRef.current = { ranges, byId }
+			const nextSlices = ranges.flatMap((range) => {
 				const slice = metadata.get(range.sliceId)
 				return slice ? [{ ...range, ...slice }] : []
 			})
@@ -31,7 +39,7 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 			const next = new Set([
 				document.body,
 				document.documentElement,
-				...nextSlices.flatMap((slice) => slice.elements),
+				...ranges.flatMap((slice) => slice.elements),
 			])
 
 			for (const element of observed) {
@@ -62,20 +70,16 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 		// ResizeObserver does not detect scrolling or position-only movement.
 		window.addEventListener("scroll", notifyLayoutChange, true)
 		window.addEventListener("resize", notifyLayoutChange)
-		document.addEventListener("pointermove", notifyLayoutChange, { passive: true })
-		document.addEventListener("pointerover", notifyLayoutChange, { passive: true })
 		return () => {
 			unsubscribe()
 			mutationObserver.disconnect()
 			resizeObserver.disconnect()
 			window.removeEventListener("scroll", notifyLayoutChange, true)
 			window.removeEventListener("resize", notifyLayoutChange)
-			document.removeEventListener("pointermove", notifyLayoutChange)
-			document.removeEventListener("pointerover", notifyLayoutChange)
 		}
-	}, [subscribeToMessages, layout])
+	}, [subscribeToMessages, layout, markersRef])
 
-	return { slices, layout }
+	return { slices, markersRef, layout }
 }
 
 /** Measures a highlighted slice, again whenever `layout` fires. */
@@ -90,7 +94,13 @@ export function useSliceRect(slice: Slice, layout: EventTarget) {
 
 		updateRect()
 		layout.addEventListener("change", updateRect)
-		return () => layout.removeEventListener("change", updateRect)
+		document.addEventListener("pointermove", updateRect, { passive: true })
+		document.addEventListener("pointerover", updateRect, { passive: true })
+		return () => {
+			layout.removeEventListener("change", updateRect)
+			document.removeEventListener("pointermove", updateRect)
+			document.removeEventListener("pointerover", updateRect)
+		}
 	}, [slice, layout])
 
 	return rect
@@ -116,6 +126,6 @@ function isSameSlices(a: Slice[], b: Slice[]) {
 	)
 }
 
-function isSameRect(a: SliceRect, b: SliceRect) {
+export function isSameRect(a: SliceRect, b: SliceRect) {
 	return a.top === b.top && a.left === b.left && a.width === b.width && a.height === b.height
 }

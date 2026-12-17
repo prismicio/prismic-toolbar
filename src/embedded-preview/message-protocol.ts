@@ -36,14 +36,34 @@ const authorSchema = z.object({
 	avatarUrl: z.optional(z.string()),
 })
 
+const pinPosition = {
+	xRatio: ratioSchema,
+	yRatio: ratioSchema,
+}
+const draftPinSchema = z.object(pinPosition)
+const sliceAnchorSchema = z.object({
+	sliceId: nonemptyStringSchema,
+	sliceXRatio: ratioSchema,
+	sliceYRatio: ratioSchema,
+})
+
+export type PinPosition = z.infer<typeof draftPinSchema> &
+	Partial<z.infer<typeof sliceAnchorSchema>>
+
+// Validate the optional anchor separately so one bad pin can't hide the overlay.
+export function hasSliceAnchor(
+	pin: PinPosition,
+): pin is PinPosition & z.infer<typeof sliceAnchorSchema> {
+	return pin.sliceId !== undefined && z.validate(sliceAnchorSchema, pin)
+}
+
 const threadPinSchema = z.object({
 	threadId: nonemptyStringSchema,
 	author: authorSchema,
 	resolved: z.boolean(),
-	xRatio: ratioSchema,
-	yRatio: ratioSchema,
+	...pinPosition,
 })
-export type ThreadPinData = z.infer<typeof threadPinSchema>
+export type ThreadPinData = z.infer<typeof threadPinSchema> & PinPosition
 
 const ackMessageSchema = z.object({ type: z.literal(ackMessageType) })
 
@@ -74,12 +94,6 @@ const slicesMessageSchema = z.object({
 	type: z.literal(setSlicesMessageType),
 	slices: z.array(sliceMetadataSchema),
 })
-
-const draftPinSchema = z.object({
-	xRatio: ratioSchema,
-	yRatio: ratioSchema,
-})
-export type PinPosition = z.infer<typeof draftPinSchema>
 
 const commentOverlayMessageSchema = z.object({
 	type: z.literal(setCommentOverlayMessageType),
@@ -129,10 +143,8 @@ type ScrollToPinMessage = z.infer<typeof scrollToPinMessageSchema>
 type SetSliceOverlayMessage = z.infer<typeof sliceOverlayMessageSchema>
 type ScrollToSliceMessage = z.infer<typeof scrollToSliceMessageSchema>
 
-type PlaceCommentMessage = {
+type PlaceCommentMessage = PinPosition & {
 	type: typeof placeCommentMessageType
-	xRatio: number
-	yRatio: number
 	rect: PinRect
 }
 type SelectSliceMessage = {
