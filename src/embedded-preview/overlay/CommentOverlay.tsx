@@ -5,7 +5,7 @@ import type {
 	TargetedKeyboardEvent,
 	TargetedMouseEvent,
 } from "preact"
-import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks"
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks"
 
 import {
 	draftPinIdentity,
@@ -430,34 +430,37 @@ interface PinPositionReporterProps {
 
 function PinPositionReporter(props: PinPositionReporterProps) {
 	const { pinRef, identity, position, uiScale, postMessage } = props
+	const frameRef = useRef<number | undefined>(undefined)
+
+	const reportPosition = useCallback(() => {
+		frameRef.current = undefined
+		if (!pinRef.current) return
+
+		postMessage({
+			type: "prismic:embedded-preview:report-selected-pin-position",
+			pin: identity,
+			rect: getPinRect(pinRef.current),
+			visible: isVisible(pinRef.current),
+		})
+	}, [identity, pinRef, postMessage])
+
+	// Wait for the pin layout to settle. Reporting stale bounds can close a visible draft.
+	const scheduleReport = useCallback(() => {
+		if (frameRef.current !== undefined) cancelAnimationFrame(frameRef.current)
+		frameRef.current = requestAnimationFrame(reportPosition)
+	}, [reportPosition])
+
+	useLayoutEffect(scheduleReport, [scheduleReport, position.left, position.top, uiScale])
 
 	useLayoutEffect(() => {
-		// Wait for the pin layout to settle. Reporting stale bounds can close a visible draft.
-		function reportPosition() {
-			if (!pinRef.current) return
-
-			postMessage({
-				type: "prismic:embedded-preview:report-selected-pin-position",
-				pin: identity,
-				rect: getPinRect(pinRef.current),
-				visible: isVisible(pinRef.current),
-			})
-		}
-
-		let frame = requestAnimationFrame(reportPosition)
-		function scheduleReport() {
-			cancelAnimationFrame(frame)
-			frame = requestAnimationFrame(reportPosition)
-		}
-
 		window.addEventListener("scroll", scheduleReport, true)
 		window.addEventListener("resize", scheduleReport)
 		return () => {
-			cancelAnimationFrame(frame)
+			if (frameRef.current !== undefined) cancelAnimationFrame(frameRef.current)
 			window.removeEventListener("scroll", scheduleReport, true)
 			window.removeEventListener("resize", scheduleReport)
 		}
-	}, [identity, pinRef, postMessage, position.left, position.top, uiScale])
+	}, [scheduleReport])
 
 	return null
 }
