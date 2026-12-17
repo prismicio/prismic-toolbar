@@ -105,12 +105,18 @@ test("pins follow a unique instance through reorder, removal and restoration", a
 	await send(page, "set-comment-overlay", {
 		placementEnabled: false,
 		selectedThreadId: thread.threadId,
-		pins: [thread, legacy, { ...thread, threadId: "bad", sliceXRatio: 2 }],
+		pins: [
+			thread,
+			legacy,
+			{ ...legacy, threadId: "partial", sliceId: anchor.sliceId, sliceXRatio: 0.75 },
+			{ ...thread, threadId: "top", sliceYRatio: 0 },
+		],
 	})
 	const pin = frame.locator('[data-thread-id="one"]')
 	await expect(pin).toHaveCSS("top", "200px")
 	await expect(frame.locator('[data-thread-id="old"]')).toHaveCSS("left", "80px")
-	await expect(frame.locator('[data-thread-id="bad"]')).toHaveCSS("left", "80px")
+	await expect(frame.locator('[data-thread-id="partial"]')).toHaveCSS("left", "80px")
+	await expect(frame.locator('[data-thread-id="top"]')).toHaveCSS("top", "100px")
 	const first = frame.locator("main").filter({ hasText: "First" })
 	await first.evaluate((el) => el.parentElement!.append(el))
 	await expect(pin).toHaveCSS("top", "600px")

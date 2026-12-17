@@ -11,6 +11,7 @@ import type {
 	Author,
 	PinPosition,
 	PostMessage,
+	SetCommentOverlayMessage,
 	SubscribeToMessages,
 	ThreadPinData,
 } from "../message-protocol"
@@ -269,23 +270,18 @@ function Pin(props: PinProps) {
 	)
 }
 
-type CommentOverlayState = {
-	placementEnabled: boolean
-	pins: ThreadPinData[]
-	draftAuthor?: Author
-	selectedThreadId?: string
-	draftPin?: PinPosition
-}
-
 function useCommentOverlayState(
 	subscribeToMessages: SubscribeToMessages,
 	markersRef: RefObject<SliceMarkers>,
 	layout: EventTarget,
 ) {
-	const [overlay, setOverlay] = useState<{ state: CommentOverlayState; pinLayout: PinLayout }>()
+	const [overlay, setOverlay] = useState<{
+		state: SetCommentOverlayMessage
+		pinLayout: PinLayout
+	}>()
 
 	useLayoutEffect(() => {
-		let state: CommentOverlayState
+		let state: SetCommentOverlayMessage
 		const sliceIds = new Set<string>()
 		let frame: number | undefined
 		function update() {
@@ -340,13 +336,12 @@ function useScrollToThreadPin(
 		if (!threadId) return
 		return subscribeToMessages(({ data }) => {
 			if (!isScrollToPinMessage(data) || data.threadId !== threadId) return
-			if (!pinRef.current) return
-			if (isFullyVisible(pinRef.current)) return
+			const rect = pinRef.current?.getBoundingClientRect()
+			if (!rect || isFullyVisible(rect)) return
 
-			const { top, left } = pinRef.current.getBoundingClientRect()
 			window.scrollTo({
-				top: window.scrollY + top - window.innerHeight / 2,
-				left: window.scrollX + left - window.innerWidth / 2,
+				top: window.scrollY + rect.top - window.innerHeight / 2,
+				left: window.scrollX + rect.left - window.innerWidth / 2,
 				behavior: "smooth",
 			})
 		})

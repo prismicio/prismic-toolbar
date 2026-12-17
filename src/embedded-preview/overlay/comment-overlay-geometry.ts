@@ -89,8 +89,7 @@ export function measureDocument() {
 	}
 }
 
-export function isFullyVisible(element: Element) {
-	const rect = element.getBoundingClientRect()
+export function isFullyVisible(rect: DOMRect) {
 	return (
 		rect.top >= 0 &&
 		rect.left >= 0 &&
