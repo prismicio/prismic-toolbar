@@ -46,6 +46,17 @@ async function send(page: Page, type: string, payload: object = {}) {
 	)
 }
 
+async function trackPinVisibility(page: Page) {
+	return page.evaluateHandle(() => {
+		const events: boolean[] = []
+		window.addEventListener("message", ({ data }) => {
+			if (data.type === "prismic:embedded-preview:report-selected-pin-position")
+				events.push(data.visible)
+		})
+		return events
+	})
+}
+
 test("a scrolled placement captures the point before clamping and the draft follows resizing", async ({
 	page,
 }) => {
@@ -54,14 +65,7 @@ test("a scrolled placement captures the point before clamping and the draft foll
 	await send(page, "set-comment-overlay", overlay)
 	const layer = frame.getByRole("button", { name: "Place a comment here" })
 	await expect(layer).toBeVisible()
-	const visibility = await page.evaluateHandle(() => {
-		const events: boolean[] = []
-		window.addEventListener("message", ({ data }) => {
-			if (data.type === "prismic:embedded-preview:report-selected-pin-position")
-				events.push(data.visible)
-		})
-		return events
-	})
+	const visibility = await trackPinVisibility(page)
 	const placements = await page.evaluateHandle(() => {
 		const events: unknown[] = []
 		window.addEventListener("message", ({ data }) => {
@@ -97,6 +101,27 @@ test("a scrolled placement captures the point before clamping and the draft foll
 			yRatio: 1999 / 2000,
 			rect: { xRatio: 364 / 400, yRatio: 564 / 600, widthRatio: 32 / 400, heightRatio: 32 / 600 },
 		})
+})
+
+test("a draft on a newly anchored slice stays open even when its page fallback is offscreen", async ({
+	page,
+}) => {
+	const frame = page.frameLocator("iframe")
+	const overlay = {
+		placementEnabled: true,
+		draftAuthor: author,
+		pins: [{ ...thread, sliceId: "hero$two" }],
+	}
+	await send(page, "set-comment-overlay", overlay)
+	await expect(frame.locator('[data-thread-id="one"]')).toHaveCSS("top", "600px")
+
+	const visibility = await trackPinVisibility(page)
+	await send(page, "set-comment-overlay", {
+		...overlay,
+		draftPin: { ...pagePosition, ...anchor, yRatio: 0.9 },
+	})
+	await expect(frame.getByRole("button", { name: "New comment" })).toHaveCSS("top", "200px")
+	await expect.poll(() => visibility.evaluate((events) => events[0])).toBe(true)
 })
 
 test("pins follow a unique instance through reorder, removal and restoration", async ({ page }) => {

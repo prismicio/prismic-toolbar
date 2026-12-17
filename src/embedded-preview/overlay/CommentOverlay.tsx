@@ -5,7 +5,7 @@ import type {
 	TargetedKeyboardEvent,
 	TargetedMouseEvent,
 } from "preact"
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks"
+import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks"
 
 import {
 	draftPinIdentity,
@@ -46,9 +46,10 @@ interface CommentOverlayProps {
 
 export function CommentOverlay(props: CommentOverlayProps) {
 	const { uiScale, subscribeToMessages, postMessage, ranges, layout } = props
-	const { state, pinLayout } = useCommentOverlayState(subscribeToMessages, ranges, layout)
+	const state = useCommentOverlayState(subscribeToMessages)
 	const { placementEnabled, pins, draftAuthor, selectedThreadId, draftPin } = state
 
+	const pinLayout = usePinLayout(pins, draftPin, ranges, layout)
 	const selectedPin = getSelectedPinIdentity(state)
 	useDismissOnClick(placementEnabled ? undefined : selectedPin, postMessage)
 
@@ -63,18 +64,19 @@ export function CommentOverlay(props: CommentOverlayProps) {
 					postMessage={postMessage}
 				/>
 			)}
-			{pins.map((pin) => (
-				<ThreadPin
-					key={pin.threadId}
-					pin={pin}
-					position={getPinDocumentPosition(pin, uiScale, pinLayout)}
-					selected={!draftPin && pin.threadId === selectedThreadId}
-					subscribeToMessages={subscribeToMessages}
-					uiScale={uiScale}
-					postMessage={postMessage}
-				/>
-			))}
-			{draftPin && draftAuthor && (
+			{pinLayout &&
+				pins.map((pin) => (
+					<ThreadPin
+						key={pin.threadId}
+						pin={pin}
+						position={getPinDocumentPosition(pin, uiScale, pinLayout)}
+						selected={!draftPin && pin.threadId === selectedThreadId}
+						subscribeToMessages={subscribeToMessages}
+						uiScale={uiScale}
+						postMessage={postMessage}
+					/>
+				))}
+			{pinLayout && draftPin && draftAuthor && (
 				<DraftPin
 					position={getPinDocumentPosition(draftPin, uiScale, pinLayout)}
 					author={draftAuthor}
@@ -311,23 +313,12 @@ function getSelectedPinIdentity(state: SetCommentOverlayMessage): PinIdentity | 
 	return { type: "thread", threadId: selectedThreadId }
 }
 
-function useCommentOverlayState(
-	subscribeToMessages: SubscribeToMessages,
-	ranges: SliceMarkerRange[],
-	layout: EventTarget,
-) {
+function useCommentOverlayState(subscribeToMessages: SubscribeToMessages) {
 	const [state, setState] = useState<SetCommentOverlayMessage>({
 		type: "prismic:embedded-preview:set-comment-overlay",
 		placementEnabled: false,
 		pins: [],
 	})
-	// Render each message with its own measurements. A stale offscreen position can dismiss a new draft.
-	const [overlay, setOverlay] = useState<{ state: SetCommentOverlayMessage; pinLayout: PinLayout }>(
-		() => ({
-			state,
-			pinLayout: { width: 0, height: 0, slices: new Map() },
-		}),
-	)
 
 	useLayoutEffect(() => {
 		return subscribeToMessages(({ data }) => {
@@ -335,35 +326,57 @@ function useCommentOverlayState(
 		})
 	}, [subscribeToMessages])
 
+	return state
+}
+
+function usePinLayout(
+	pins: ThreadPinData[],
+	draftPin: PinPosition | undefined,
+	ranges: SliceMarkerRange[],
+	layout: EventTarget,
+) {
+	const [pinLayout, setPinLayout] = useState<PinLayout & { ranges: SliceMarkerRange[] }>()
+	const measuredRanges = pinLayout?.ranges
+
 	useLayoutEffect(() => {
-		const pins = state.draftPin ? [...state.pins, state.draftPin] : state.pins
-		const anchoredRanges = getAnchoredRanges(ranges, pins)
+		if (!pins.length && !draftPin) {
+			setPinLayout(undefined)
+			return
+		}
+
+		const anchoredRanges = getAnchoredRanges(ranges, draftPin ? [...pins, draftPin] : pins)
+		if (
+			measuredRanges?.length === anchoredRanges.length &&
+			anchoredRanges.every((range, i) => range === measuredRanges[i])
+		)
+			return
+
+		setPinLayout({ ranges: anchoredRanges, ...measurePinLayout(anchoredRanges) })
+	}, [pins, draftPin, ranges, measuredRanges])
+
+	useLayoutEffect(() => {
+		if (!measuredRanges) return
 		let frame: number | undefined
 
-		function update() {
-			frame = undefined
-			const pinLayout = measurePinLayout(anchoredRanges)
-			setOverlay((current) =>
-				current.state === state && sameLayout(current.pinLayout, pinLayout)
-					? current
-					: { state, pinLayout },
-			)
+		const schedule = () => {
+			if (frame !== undefined) return
+			frame = requestAnimationFrame(() => {
+				frame = undefined
+				const next = measurePinLayout(measuredRanges)
+				setPinLayout((current) =>
+					current && sameLayout(current, next) ? current : { ranges: measuredRanges, ...next },
+				)
+			})
 		}
 
-		function schedule() {
-			if (frame === undefined) frame = requestAnimationFrame(update)
-		}
-
-		update()
-		if (!pins.length) return
 		layout.addEventListener("change", schedule)
 		return () => {
 			layout.removeEventListener("change", schedule)
 			if (frame !== undefined) cancelAnimationFrame(frame)
 		}
-	}, [state, ranges, layout])
+	}, [measuredRanges, layout])
 
-	return overlay
+	return pinLayout
 }
 
 function sameLayout(a: PinLayout, b: PinLayout) {
@@ -416,26 +429,25 @@ interface PinPositionReporterProps {
 function PinPositionReporter(props: PinPositionReporterProps) {
 	const { pinRef, identity, position, uiScale, postMessage } = props
 
-	const reportPosition = useCallback(() => {
-		if (!pinRef.current) return
-
-		postMessage({
-			type: "prismic:embedded-preview:report-selected-pin-position",
-			pin: identity,
-			rect: getPinRect(pinRef.current),
-			visible: isVisible(pinRef.current),
-		})
-	}, [identity, pinRef, postMessage])
-
-	useLayoutEffect(reportPosition, [reportPosition, position.left, position.top, uiScale])
-
 	useLayoutEffect(() => {
-		// Let the layout update move the pin first. Reporting stale bounds can close a visible draft.
-		let frame = 0
+		// Wait for the pin layout to settle. Reporting stale bounds can close a visible draft.
+		function reportPosition() {
+			if (!pinRef.current) return
+
+			postMessage({
+				type: "prismic:embedded-preview:report-selected-pin-position",
+				pin: identity,
+				rect: getPinRect(pinRef.current),
+				visible: isVisible(pinRef.current),
+			})
+		}
+
+		let frame = requestAnimationFrame(reportPosition)
 		function scheduleReport() {
 			cancelAnimationFrame(frame)
 			frame = requestAnimationFrame(reportPosition)
 		}
+
 		window.addEventListener("scroll", scheduleReport, true)
 		window.addEventListener("resize", scheduleReport)
 		return () => {
@@ -443,7 +455,7 @@ function PinPositionReporter(props: PinPositionReporterProps) {
 			window.removeEventListener("scroll", scheduleReport, true)
 			window.removeEventListener("resize", scheduleReport)
 		}
-	}, [reportPosition])
+	}, [identity, pinRef, postMessage, position.left, position.top, uiScale])
 
 	return null
 }

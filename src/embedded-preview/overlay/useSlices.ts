@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState } from "preact/hooks"
+import { useLayoutEffect, useState } from "preact/hooks"
 
 import { isSetSlicesMessage } from "../message-protocol"
 import type { SliceMetadata, SubscribeToMessages } from "../message-protocol"
@@ -8,36 +8,30 @@ import type { Slice, SliceMarkerRange, SliceRect } from "./slice-overlay-geometr
 /** Comments can target any rendered range. Editing controls only apply to slices sent by Editor. */
 export function useSlices(subscribeToMessages: SubscribeToMessages) {
 	const [ranges, setRanges] = useState<SliceMarkerRange[]>([])
-	const [metadata, setMetadata] = useState(new Map<string, SliceMetadata>())
+	const [slices, setSlices] = useState<Slice[]>([])
 	const [layout] = useState(() => new EventTarget())
 
-	const slices = useMemo(
-		() =>
-			ranges.flatMap((range) => {
-				const slice = metadata.get(range.sliceId)
-				return slice ? [{ ...range, ...slice }] : []
-			}),
-		[ranges, metadata],
-	)
-
 	useLayoutEffect(() => {
-		return subscribeToMessages(({ data }) => {
-			if (isSetSlicesMessage(data)) {
-				setMetadata(new Map(data.slices.map((slice) => [slice.sliceId, slice])))
-			}
-		})
-	}, [subscribeToMessages])
-
-	useLayoutEffect(() => {
+		let metadata = new Map<string, SliceMetadata>()
+		let currentRanges: SliceMarkerRange[] = []
 		let observed = new Set<Element>()
 
 		const notifyLayoutChange = () => layout.dispatchEvent(new Event("change"))
 		// Any slice resizing can move the highlighted ones.
 		const resizeObserver = new ResizeObserver(notifyLayoutChange)
 
-		function updateElements() {
-			const nextRanges = findSliceMarkerRanges(document.body)
-			setRanges((current) => (isSameRanges(current, nextRanges) ? current : nextRanges))
+		function updateSlices() {
+			const nextSlices = currentRanges.flatMap((range) => {
+				const slice = metadata.get(range.sliceId)
+				return slice ? [{ ...range, ...slice }] : []
+			})
+			setSlices((current) => (isSameSlices(current, nextSlices) ? current : nextSlices))
+		}
+
+		function updateElements(nextRanges: SliceMarkerRange[]) {
+			currentRanges = nextRanges
+			setRanges(nextRanges)
+			updateSlices()
 
 			const next = new Set([
 				document.body,
@@ -57,23 +51,32 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 		}
 
 		const mutationObserver = new MutationObserver(() => {
-			updateElements()
+			const nextRanges = findSliceMarkerRanges(document.body)
+			if (!isSameRanges(currentRanges, nextRanges)) updateElements(nextRanges)
 			notifyLayoutChange()
 		})
 		mutationObserver.observe(document.body, { childList: true, characterData: true, subtree: true })
 
-		updateElements()
+		const unsubscribe = subscribeToMessages(({ data }) => {
+			if (!isSetSlicesMessage(data)) return
+
+			metadata = new Map(data.slices.map((slice) => [slice.sliceId, slice]))
+			updateSlices()
+		})
+
+		updateElements(findSliceMarkerRanges(document.body))
 
 		// ResizeObserver does not detect scrolling or position-only movement.
 		window.addEventListener("scroll", notifyLayoutChange, true)
 		window.addEventListener("resize", notifyLayoutChange)
 		return () => {
+			unsubscribe()
 			mutationObserver.disconnect()
 			resizeObserver.disconnect()
 			window.removeEventListener("scroll", notifyLayoutChange, true)
 			window.removeEventListener("resize", notifyLayoutChange)
 		}
-	}, [layout])
+	}, [subscribeToMessages, layout])
 
 	return { slices, ranges, layout }
 }
@@ -111,6 +114,23 @@ function isSameRanges(a: SliceMarkerRange[], b: SliceMarkerRange[]) {
 				slice.sliceId === other.sliceId &&
 				slice.elements.length === other.elements.length &&
 				slice.elements.every((element, j) => element === other.elements[j])
+			)
+		})
+	)
+}
+
+function isSameSlices(a: Slice[], b: Slice[]) {
+	return (
+		isSameRanges(a, b) &&
+		a.every((slice, i) => {
+			const other = b[i]!
+			return (
+				slice.zoneId === other.zoneId &&
+				slice.index === other.index &&
+				slice.label === other.label &&
+				slice.variation === other.variation &&
+				slice.canMoveUp === other.canMoveUp &&
+				slice.canMoveDown === other.canMoveDown
 			)
 		})
 	)
