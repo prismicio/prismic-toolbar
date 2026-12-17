@@ -49,7 +49,8 @@ export function CommentOverlay(props: CommentOverlayProps) {
 	const state = useCommentOverlayState(subscribeToMessages)
 	const { placementEnabled, pins, draftAuthor, selectedThreadId, draftPin } = state
 
-	const pinLayout = usePinLayout(pins, draftPin, ranges, layout)
+	const anchoredRanges = useAnchoredRanges(ranges, pins, draftPin)
+	const pinLayout = usePinLayout(anchoredRanges, layout)
 	const selectedPin = getSelectedPinIdentity(state)
 	useDismissOnClick(placementEnabled ? undefined : selectedPin, postMessage)
 
@@ -329,54 +330,55 @@ function useCommentOverlayState(subscribeToMessages: SubscribeToMessages) {
 	return state
 }
 
-function usePinLayout(
+function useAnchoredRanges(
+	ranges: SliceMarkerRange[],
 	pins: ThreadPinData[],
 	draftPin: PinPosition | undefined,
-	ranges: SliceMarkerRange[],
-	layout: EventTarget,
 ) {
-	const [pinLayout, setPinLayout] = useState<PinLayout & { ranges: SliceMarkerRange[] }>()
-	const measuredRanges = pinLayout?.ranges
+	return useMemo(() => {
+		if (!pins.length && !draftPin) return
+		return getAnchoredRanges(ranges, draftPin ? [...pins, draftPin] : pins)
+	}, [ranges, pins, draftPin])
+}
+
+function usePinLayout(ranges: SliceMarkerRange[] | undefined, layout: EventTarget) {
+	const [pinLayout, setPinLayout] = useState<PinLayout>()
 
 	useLayoutEffect(() => {
-		if (!pins.length && !draftPin) {
+		if (!ranges) {
 			setPinLayout(undefined)
 			return
 		}
 
-		const anchoredRanges = getAnchoredRanges(ranges, draftPin ? [...pins, draftPin] : pins)
-		if (
-			measuredRanges?.length === anchoredRanges.length &&
-			anchoredRanges.every((range, i) => range === measuredRanges[i])
-		)
-			return
-
-		setPinLayout({ ranges: anchoredRanges, ...measurePinLayout(anchoredRanges) })
-	}, [pins, draftPin, ranges, measuredRanges])
-
-	useLayoutEffect(() => {
-		if (!measuredRanges) return
-		let frame: number | undefined
-
-		const schedule = () => {
-			if (frame !== undefined) return
-			frame = requestAnimationFrame(() => {
-				frame = undefined
-				const next = measurePinLayout(measuredRanges)
-				setPinLayout((current) =>
-					current && sameLayout(current, next) ? current : { ranges: measuredRanges, ...next },
-				)
-			})
+		const update = () => {
+			const next = measurePinLayout(ranges)
+			setPinLayout((current) => (current && sameLayout(current, next) ? current : next))
 		}
 
-		layout.addEventListener("change", schedule)
-		return () => {
-			layout.removeEventListener("change", schedule)
-			if (frame !== undefined) cancelAnimationFrame(frame)
-		}
-	}, [measuredRanges, layout])
+		update()
+		return subscribeToLayoutChanges(layout, update)
+	}, [ranges, layout])
 
 	return pinLayout
+}
+
+function subscribeToLayoutChanges(layout: EventTarget, update: () => void) {
+	let frame: number | undefined
+
+	function schedule() {
+		// Batch layout events to avoid measuring and rerendering pins repeatedly in one frame.
+		if (frame !== undefined) return
+		frame = requestAnimationFrame(() => {
+			frame = undefined
+			update()
+		})
+	}
+
+	layout.addEventListener("change", schedule)
+	return () => {
+		layout.removeEventListener("change", schedule)
+		if (frame !== undefined) cancelAnimationFrame(frame)
+	}
 }
 
 function sameLayout(a: PinLayout, b: PinLayout) {

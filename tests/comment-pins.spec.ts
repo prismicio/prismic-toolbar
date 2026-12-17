@@ -177,6 +177,11 @@ test("replacing a slice updates its pin independently of editor highlights", asy
 	await frame.getByText("First").hover()
 	const highlight = frame.locator(".slice-highlight")
 	await expect(highlight).toHaveText("Hero")
+
+	await send(page, "set-slices", { slices: [{ sliceId: anchor.sliceId, label: "Banner" }] })
+	await expect(highlight).toHaveText("Banner")
+	await expect(pin).toHaveCSS("top", "200px")
+
 	await frame.getByText("First").evaluate((element) => {
 		element.outerHTML = '<section style="height:600px">Replacement</section>'
 	})
