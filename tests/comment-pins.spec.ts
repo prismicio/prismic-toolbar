@@ -142,6 +142,27 @@ test("pins follow a unique instance through reorder, removal and restoration", a
 	await expect(pin).toHaveCSS("top", "600px")
 })
 
+test("replacing a slice updates its pin independently of editor highlights", async ({ page }) => {
+	const frame = page.frameLocator("iframe")
+	await send(page, "set-comment-overlay", { placementEnabled: false, pins: [thread] })
+	const pin = frame.locator('[data-thread-id="one"]')
+	await expect(pin).toHaveCSS("top", "200px")
+
+	await send(page, "set-slices", { slices: [{ sliceId: anchor.sliceId, label: "Hero" }] })
+	await frame.getByText("First").hover()
+	const highlight = frame.locator(".slice-highlight")
+	await expect(highlight).toHaveText("Hero")
+	await frame.getByText("First").evaluate((element) => {
+		element.outerHTML = '<section style="height:600px">Replacement</section>'
+	})
+	await expect(highlight).toHaveCSS("height", "600px")
+	await expect(pin).toHaveCSS("top", "250px")
+
+	await send(page, "set-slices", { slices: [] })
+	await expect(highlight).toHaveCount(0)
+	await expect(pin).toHaveCSS("top", "250px")
+})
+
 test("ratios scale with an image, wrapped text and extra content below the pin", async ({
 	page,
 }) => {

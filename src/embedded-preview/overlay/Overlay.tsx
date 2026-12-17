@@ -15,7 +15,7 @@ interface OverlayProps {
 export function Overlay(props: OverlayProps) {
 	const { postMessage, subscribeToMessages } = props
 
-	const { slices, markersRef, layout } = useSlices(subscribeToMessages)
+	const { slices, ranges, layout } = useSlices(subscribeToMessages)
 	const uiScale = useUIScale(subscribeToMessages)
 	useShortcuts(postMessage)
 
@@ -29,7 +29,7 @@ export function Overlay(props: OverlayProps) {
 				uiScale={uiScale}
 			/>
 			<CommentOverlay
-				markersRef={markersRef}
+				ranges={ranges}
 				layout={layout}
 				uiScale={uiScale}
 				subscribeToMessages={subscribeToMessages}

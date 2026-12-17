@@ -1,7 +1,7 @@
 import { hasSliceAnchor } from "../message-protocol"
 import type { PinPosition, PinRect } from "../message-protocol"
 import { findSliceAtElement, measureSliceMarkerRange } from "./slice-overlay-geometry"
-import type { SliceMarkers, SliceRect } from "./slice-overlay-geometry"
+import type { SliceMarkerRange, SliceRect } from "./slice-overlay-geometry"
 
 const boundaryPadding = 4
 const pinSize = 32
@@ -11,7 +11,10 @@ export interface PinPoint {
 	top: number
 }
 
-export function getPlacement(event: MouseEvent, markers: SliceMarkers): PinPosition | undefined {
+export function getPlacement(
+	event: MouseEvent,
+	ranges: SliceMarkerRange[],
+): PinPosition | undefined {
 	const { width, height } = measureDocument()
 	if (!width || !height) return
 
@@ -20,8 +23,8 @@ export function getPlacement(event: MouseEvent, markers: SliceMarkers): PinPosit
 	const target = document
 		.elementsFromPoint(event.clientX, event.clientY)
 		.find((element) => element.id !== "prismic-embedded-preview-overlay")
-	const range = findSliceAtElement(markers.ranges, target ?? null)
-	if (!range || markers.byId.get(range.sliceId) !== range) return page
+	const range = findSliceAtElement(ranges, target ?? null)
+	if (!range || !findUniqueRange(ranges, range.sliceId)) return page
 
 	const rect = measureSliceMarkerRange(range)
 	if (!rect?.width || !rect.height) return page
@@ -31,11 +34,22 @@ export function getPlacement(event: MouseEvent, markers: SliceMarkers): PinPosit
 	return { ...page, sliceId: range.sliceId, sliceXRatio, sliceYRatio }
 }
 
-export function measurePinLayout(sliceIds: Set<string>, markers: SliceMarkers) {
-	const slices = new Map<string, SliceRect | undefined>()
-	for (const id of sliceIds) {
-		const range = markers.byId.get(id)
-		slices.set(id, range && measureSliceMarkerRange(range))
+// Two renderings of the same slice are ambiguous, even if one is hidden.
+function findUniqueRange(ranges: SliceMarkerRange[], sliceId: string) {
+	const matches = ranges.filter((range) => range.sliceId === sliceId)
+	return matches.length === 1 ? matches[0] : undefined
+}
+
+export function getAnchoredRanges(ranges: SliceMarkerRange[], pins: PinPosition[]) {
+	const ids = new Set(pins.filter(hasSliceAnchor).map((pin) => pin.sliceId))
+	return Array.from(ids, (id) => findUniqueRange(ranges, id)).filter((range) => range !== undefined)
+}
+
+export function measurePinLayout(ranges: SliceMarkerRange[]) {
+	const slices = new Map<string, SliceRect>()
+	for (const range of ranges) {
+		const rect = measureSliceMarkerRange(range)
+		if (rect?.width && rect.height) slices.set(range.sliceId, rect)
 	}
 	return { ...measureDocument(), slices }
 }
@@ -55,7 +69,7 @@ export function getPinDocumentPosition(
 	let top = position.yRatio * height
 	if (hasSliceAnchor(position)) {
 		const slice = slices.get(position.sliceId)
-		if (slice?.width && slice.height) {
+		if (slice) {
 			// Ratios preserve the point on a scaled image. Text reflow within a slice is approximate.
 			left = slice.left + position.sliceXRatio * slice.width
 			top = slice.top + position.sliceYRatio * slice.height

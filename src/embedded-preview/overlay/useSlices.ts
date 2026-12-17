@@ -1,19 +1,34 @@
-import { useLayoutEffect, useRef, useState } from "preact/hooks"
+import { useLayoutEffect, useMemo, useState } from "preact/hooks"
 
 import { isSetSlicesMessage } from "../message-protocol"
 import type { SliceMetadata, SubscribeToMessages } from "../message-protocol"
 import { findSliceMarkerRanges, measureSliceMarkerRange } from "./slice-overlay-geometry"
-import type { Slice, SliceMarkers, SliceRect } from "./slice-overlay-geometry"
+import type { Slice, SliceMarkerRange, SliceRect } from "./slice-overlay-geometry"
 
-/** Tracks the editor's slices. `layout` fires when they may have moved: see `useSliceRect`. */
+/** Comments can target any rendered range. Editing controls only apply to slices sent by Editor. */
 export function useSlices(subscribeToMessages: SubscribeToMessages) {
-	const [slices, setSlices] = useState<Slice[]>([])
-	const markersRef = useRef<SliceMarkers>({ ranges: [], byId: new Map() })
+	const [ranges, setRanges] = useState<SliceMarkerRange[]>([])
+	const [metadata, setMetadata] = useState(new Map<string, SliceMetadata>())
 	const [layout] = useState(() => new EventTarget())
 
+	const slices = useMemo(
+		() =>
+			ranges.flatMap((range) => {
+				const slice = metadata.get(range.sliceId)
+				return slice ? [{ ...range, ...slice }] : []
+			}),
+		[ranges, metadata],
+	)
+
 	useLayoutEffect(() => {
-		// Only slices the editor describes belong to the edited document: others are left alone.
-		let metadata = new Map<string, SliceMetadata>()
+		return subscribeToMessages(({ data }) => {
+			if (isSetSlicesMessage(data)) {
+				setMetadata(new Map(data.slices.map((slice) => [slice.sliceId, slice])))
+			}
+		})
+	}, [subscribeToMessages])
+
+	useLayoutEffect(() => {
 		let observed = new Set<Element>()
 
 		const notifyLayoutChange = () => layout.dispatchEvent(new Event("change"))
@@ -21,25 +36,13 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 		const resizeObserver = new ResizeObserver(notifyLayoutChange)
 
 		function updateElements() {
-			const ranges = findSliceMarkerRanges(document.body)
-			const byId: SliceMarkers["byId"] = new Map()
-			for (const range of ranges) {
-				// A repeated instance is ambiguous even if one copy is hidden.
-				byId.set(range.sliceId, byId.has(range.sliceId) ? undefined : range)
-			}
-			markersRef.current = { ranges, byId }
-			const nextSlices = ranges.flatMap((range) => {
-				const slice = metadata.get(range.sliceId)
-				return slice ? [{ ...range, ...slice }] : []
-			})
-			setSlices((currentSlices) =>
-				isSameSlices(currentSlices, nextSlices) ? currentSlices : nextSlices,
-			)
+			const nextRanges = findSliceMarkerRanges(document.body)
+			setRanges((current) => (isSameRanges(current, nextRanges) ? current : nextRanges))
 
 			const next = new Set([
 				document.body,
 				document.documentElement,
-				...ranges.flatMap((slice) => slice.elements),
+				...nextRanges.flatMap((range) => range.elements),
 			])
 
 			for (const element of observed) {
@@ -58,12 +61,6 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 			notifyLayoutChange()
 		})
 		mutationObserver.observe(document.body, { childList: true, characterData: true, subtree: true })
-		const unsubscribe = subscribeToMessages(({ data }) => {
-			if (!isSetSlicesMessage(data)) return
-
-			metadata = new Map(data.slices.map((slice) => [slice.sliceId, slice]))
-			updateElements()
-		})
 
 		updateElements()
 
@@ -71,15 +68,14 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 		window.addEventListener("scroll", notifyLayoutChange, true)
 		window.addEventListener("resize", notifyLayoutChange)
 		return () => {
-			unsubscribe()
 			mutationObserver.disconnect()
 			resizeObserver.disconnect()
 			window.removeEventListener("scroll", notifyLayoutChange, true)
 			window.removeEventListener("resize", notifyLayoutChange)
 		}
-	}, [subscribeToMessages, layout, markersRef])
+	}, [layout])
 
-	return { slices, markersRef, layout }
+	return { slices, ranges, layout }
 }
 
 /** Measures a highlighted slice, again whenever `layout` fires. */
@@ -106,19 +102,13 @@ export function useSliceRect(slice: Slice, layout: EventTarget) {
 	return rect
 }
 
-function isSameSlices(a: Slice[], b: Slice[]) {
+function isSameRanges(a: SliceMarkerRange[], b: SliceMarkerRange[]) {
 	return (
 		a.length === b.length &&
 		a.every((slice, i) => {
 			const other = b[i]!
 			return (
 				slice.sliceId === other.sliceId &&
-				slice.zoneId === other.zoneId &&
-				slice.index === other.index &&
-				slice.label === other.label &&
-				slice.variation === other.variation &&
-				slice.canMoveUp === other.canMoveUp &&
-				slice.canMoveDown === other.canMoveDown &&
 				slice.elements.length === other.elements.length &&
 				slice.elements.every((element, j) => element === other.elements[j])
 			)
