@@ -3,7 +3,12 @@ import type { SVGProps } from "preact/compat"
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks"
 
 import { isScrollToSliceMessage, isSliceOverlayMessage } from "../message-protocol"
-import type { MessageHandler, PostMessage, SubscribeToMessages } from "../message-protocol"
+import type {
+	MessageHandler,
+	PostMessage,
+	SetSliceOverlayMessage,
+	SubscribeToMessages,
+} from "../message-protocol"
 import { scrollToSlice } from "./scroll-to-slice"
 import { findSliceAtElement } from "./slice-overlay-geometry"
 import type { Slice } from "./slice-overlay-geometry"
@@ -20,10 +25,13 @@ interface SliceOverlayProps {
 
 export function SliceOverlay(props: SliceOverlayProps) {
 	const { postMessage, subscribeToMessages, uiScale, slices, layout } = props
-	const { selectedSliceId, readOnly, agentEnabled } = useSliceOverlayState(subscribeToMessages)
+	const { selectedSliceId, hoveredSliceId, reportHover, readOnly, agentEnabled } =
+		useSliceOverlayState(subscribeToMessages)
 
-	const selectedSlice = useSelectedSlice(slices, selectedSliceId)
-	const hoveredSlice = useHoveredSlice(slices)
+	const selectedSlice = findSlice(slices, selectedSliceId)
+	const previewHover = useHoveredSlice(slices)
+	const previewHoverId = previewHover?.sliceId
+	const hoveredSlice = findSlice(slices, hoveredSliceId) ?? previewHover
 	const hoveredSliceDistance = useDistanceBetweenSelectedAndHoveredSlice(
 		selectedSlice,
 		hoveredSlice,
@@ -31,6 +39,12 @@ export function SliceOverlay(props: SliceOverlayProps) {
 
 	useSliceSelection(slices, uiScale, postMessage)
 	useScrollToSlice(slices, uiScale, subscribeToMessages)
+
+	// Report only pointer hover inside the website, never echo a Content row hover.
+	useLayoutEffect(() => {
+		if (reportHover)
+			postMessage({ type: "prismic:embedded-preview:hover-slice", sliceId: previewHoverId })
+	}, [postMessage, reportHover, previewHoverId])
 
 	return (
 		<>
@@ -65,9 +79,9 @@ function useDistanceBetweenSelectedAndHoveredSlice(selectedSlice?: Slice, hovere
 	return hoveredSlice.index - selectedSlice.index
 }
 
-function useSelectedSlice(slices: Slice[], selectedSliceId?: string) {
-	if (!selectedSliceId) return undefined
-	return slices.find((slice) => slice.sliceId === selectedSliceId)
+function findSlice(slices: Slice[], sliceId?: string) {
+	if (!sliceId) return undefined
+	return slices.find((slice) => slice.sliceId === sliceId)
 }
 
 function useHoveredSlice(slices: Slice[]) {
@@ -155,11 +169,7 @@ function useSliceSelection(slices: Slice[], uiScale: number, postMessage: PostMe
 }
 
 function useSliceOverlayState(subscribeToMessages: SubscribeToMessages) {
-	const [state, setState] = useState<{
-		selectedSliceId?: string
-		readOnly?: boolean
-		agentEnabled?: boolean
-	}>({})
+	const [state, setState] = useState<SetSliceOverlayMessage>()
 
 	useLayoutEffect(() => {
 		return subscribeToMessages(({ data }) => {
@@ -167,7 +177,7 @@ function useSliceOverlayState(subscribeToMessages: SubscribeToMessages) {
 		})
 	}, [subscribeToMessages])
 
-	return { ...state, readOnly: state.readOnly ?? true }
+	return { ...state, readOnly: state?.readOnly ?? true }
 }
 
 function useScrollToSlice(

@@ -15,6 +15,7 @@ const setSliceOverlayMessageType = "prismic:embedded-preview:set-slice-overlay"
 const scrollToSliceMessageType = "prismic:embedded-preview:scroll-to-slice"
 const askSliceAgentMessageType = "prismic:embedded-preview:ask-slice-agent"
 const selectSliceMessageType = "prismic:embedded-preview:select-slice"
+const hoverSliceMessageType = "prismic:embedded-preview:hover-slice"
 const moveSliceMessageType = "prismic:embedded-preview:move-slice"
 const insertSliceMessageType = "prismic:embedded-preview:insert-slice"
 const changeSliceVariationMessageType = "prismic:embedded-preview:change-slice-variation"
@@ -104,6 +105,8 @@ const scrollToPinMessageSchema = z.object({
 const sliceOverlayMessageSchema = z.object({
 	type: z.literal(setSliceOverlayMessageType),
 	selectedSliceId: z.optional(nonemptyStringSchema),
+	hoveredSliceId: z.optional(nonemptyStringSchema),
+	reportHover: z.optional(z.boolean()),
 	readOnly: z.optional(z.boolean()),
 	agentEnabled: z.optional(z.boolean()),
 })
@@ -132,7 +135,7 @@ type SetOverlayScaleMessage = z.infer<typeof overlayScaleMessageSchema>
 type SetSlicesMessage = z.infer<typeof slicesMessageSchema>
 export type SetCommentOverlayMessage = z.infer<typeof commentOverlayMessageSchema>
 type ScrollToPinMessage = z.infer<typeof scrollToPinMessageSchema>
-type SetSliceOverlayMessage = z.infer<typeof sliceOverlayMessageSchema>
+export type SetSliceOverlayMessage = z.infer<typeof sliceOverlayMessageSchema>
 type ScrollToSliceMessage = z.infer<typeof scrollToSliceMessageSchema>
 
 type PlaceCommentMessage = PinPosition & {
@@ -142,6 +145,10 @@ type PlaceCommentMessage = PinPosition & {
 type SelectSliceMessage = {
 	type: typeof selectSliceMessageType
 	sliceId: string
+}
+type HoverSliceMessage = {
+	type: typeof hoverSliceMessageType
+	sliceId: string | undefined
 }
 type MoveSliceMessage = {
 	type: typeof moveSliceMessageType
@@ -205,6 +212,7 @@ export type Message =
 	| PlaceCommentMessage
 	| SelectPinMessage
 	| SelectSliceMessage
+	| HoverSliceMessage
 	| AskSliceAgentMessage
 	| MoveSliceMessage
 	| InsertSliceMessage
