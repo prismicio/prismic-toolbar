@@ -1,35 +1,91 @@
-import type { PinRect } from "../message-protocol"
+import { hasSliceAnchor } from "../message-protocol"
+import type { PinPosition, PinRect } from "../message-protocol"
+import { findSliceAtElement, measureSliceMarkerRange } from "./slice-overlay-geometry"
+import type { SliceMarkerRange, SliceRect } from "./slice-overlay-geometry"
 
 const boundaryPadding = 4
 const pinSize = 32
 
-export interface DocumentSize {
-	width: number
-	height: number
+export interface PinDocumentPosition {
+	left: number
+	top: number
 }
 
-interface Position {
-	xRatio: number
-	yRatio: number
+export function getPinPosition(
+	event: MouseEvent,
+	ranges: SliceMarkerRange[],
+): PinPosition | undefined {
+	const { width, height } = measureDocument()
+	if (!width || !height) return
+
+	const page = { xRatio: clamp(event.pageX / width), yRatio: clamp(event.pageY / height) }
+	// The placement layer lives inside the overlay's shadow root.
+	const target = document
+		.elementsFromPoint(event.clientX, event.clientY)
+		.find((element) => element.id !== "prismic-embedded-preview-overlay")
+	const range = findSliceAtElement(ranges, target ?? null)
+	if (!range || !findUniqueRange(ranges, range.sliceId)) return page
+
+	const rect = measureSliceMarkerRange(range)
+	if (!rect?.width || !rect.height) return page
+	const sliceXRatio = (event.pageX - rect.left) / rect.width
+	const sliceYRatio = (event.pageY - rect.top) / rect.height
+	if (sliceXRatio < 0 || sliceXRatio > 1 || sliceYRatio < 0 || sliceYRatio > 1) return page
+	return { ...page, sliceId: range.sliceId, sliceXRatio, sliceYRatio }
 }
+
+// Two renderings of the same slice are ambiguous, even if one is hidden.
+function findUniqueRange(ranges: SliceMarkerRange[], sliceId: string) {
+	const matches = ranges.filter((range) => range.sliceId === sliceId)
+	return matches.length === 1 ? matches[0] : undefined
+}
+
+export function getAnchoredRanges(ranges: SliceMarkerRange[], pins: PinPosition[]) {
+	const ids = new Set(pins.filter(hasSliceAnchor).map((pin) => pin.sliceId))
+	return Array.from(ids, (id) => findUniqueRange(ranges, id)).filter((range) => range !== undefined)
+}
+
+export function measurePinLayout(ranges: SliceMarkerRange[]) {
+	const slices = new Map<string, SliceRect>()
+	for (const range of ranges) {
+		const rect = measureSliceMarkerRange(range)
+		if (rect?.width && rect.height) slices.set(range.sliceId, rect)
+	}
+	return { ...measureDocument(), slices }
+}
+
+export type PinLayout = ReturnType<typeof measurePinLayout>
 
 export function getPinDocumentPosition(
-	position: Position,
+	position: PinPosition,
 	uiScale: number,
-	{ width, height } = measureDocument(),
-) {
+	{ width, height, slices }: PinLayout,
+): PinDocumentPosition {
 	const renderedPinSize = pinSize * uiScale
 	const maxLeft = Math.max(boundaryPadding, width - renderedPinSize - boundaryPadding)
 	const maxTop = Math.max(boundaryPadding, height - renderedPinSize - boundaryPadding)
 
+	let left = position.xRatio * width
+	let top = position.yRatio * height
+	if (hasSliceAnchor(position)) {
+		const slice = slices.get(position.sliceId)
+		if (slice) {
+			// Ratios preserve the point on a scaled image. Text reflow within a slice is approximate.
+			left = slice.left + position.sliceXRatio * slice.width
+			top = slice.top + position.sliceYRatio * slice.height
+		}
+	}
 	return {
-		left: clamp(position.xRatio * width, boundaryPadding, maxLeft),
-		top: clamp(position.yRatio * height, boundaryPadding, maxTop),
+		left: clamp(left, boundaryPadding, maxLeft),
+		top: clamp(top, boundaryPadding, maxTop),
 	}
 }
 
-export function getPinRectFromPosition(position: Position, uiScale: number) {
-	const { left, top } = getPinDocumentPosition(position, uiScale)
+export function getPinRectFromPosition(position: PinPosition, uiScale: number) {
+	const { left, top } = getPinDocumentPosition(position, uiScale, {
+		...measureDocument(),
+		slices: new Map(),
+	})
 	const renderedPinSize = pinSize * uiScale
 
 	return toPinRect({
@@ -47,8 +103,7 @@ export function measureDocument() {
 	}
 }
 
-export function isFullyVisible(element: Element) {
-	const rect = element.getBoundingClientRect()
+export function isFullyVisible(rect: DOMRect) {
 	return (
 		rect.top >= 0 &&
 		rect.left >= 0 &&
