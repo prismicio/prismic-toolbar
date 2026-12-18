@@ -5,6 +5,52 @@ import { expect, PageBuilder, test, Website } from "./infra/test"
 test.use({ viewport: { width: 1920, height: 1080 } })
 
 test.describe("push", () => {
+	test("Content hover highlights a slice alongside the selection and clears independently", async ({
+		page,
+		doc,
+		pageBuilder,
+	}) => {
+		await pageBuilder.open(doc, { mode: "push" })
+		const [first, second] = doc.content.slices
+		await page.mouse.move(0, 0)
+		const reported = await page.evaluateHandle(() => {
+			const hover = { sliceId: undefined as string | undefined }
+			addEventListener("message", ({ data }) => {
+				if (data?.type === "prismic:embedded-preview:hover-slice") hover.sliceId = data.sliceId
+			})
+			return hover
+		})
+
+		// The deployed editor may not yet send Content panel hover.
+		async function hover(hoveredSliceId?: string) {
+			await pageBuilder.preview.owner().evaluate(
+				(frame, message) => {
+					;(frame as HTMLIFrameElement).contentWindow!.postMessage(message, "*")
+				},
+				{
+					type: "prismic:embedded-preview:set-slice-overlay",
+					selectedSliceId: `text_block$${first!.id}`,
+					hoveredSliceId,
+					reportHover: true,
+				},
+			)
+		}
+
+		await hover(`text_block$${second!.id}`)
+		await expect(pageBuilder.slice(second!)).toContainText("TextBlock • Default")
+		await expect(pageBuilder.slice(first!)).toBeVisible()
+		await hover()
+		await expect(pageBuilder.slice(second!)).toBeHidden()
+		await expect(pageBuilder.slice(first!)).toBeVisible()
+		await pageBuilder.preview.getByText("Second slice").hover()
+		await expect(pageBuilder.slice(second!)).toBeVisible()
+		await expect
+			.poll(() => reported.evaluate((hover) => hover.sliceId))
+			.toBe(`text_block$${second!.id}`)
+		await page.mouse.move(0, 0)
+		await expect.poll(() => reported.evaluate((hover) => hover.sliceId)).toBeUndefined()
+	})
+
 	test("offers slice AI on hovered and selected slices only when enabled on editable documents", async ({
 		page,
 		doc,
