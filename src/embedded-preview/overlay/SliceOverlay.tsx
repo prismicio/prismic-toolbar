@@ -7,7 +7,7 @@ import type { MessageHandler, PostMessage, SubscribeToMessages } from "../messag
 import { scrollToSlice } from "./scroll-to-slice"
 import { findSliceAtElement, measureSliceMarkerRange } from "./slice-overlay-geometry"
 import type { Slice } from "./slice-overlay-geometry"
-import { useSliceRect } from "./useSlices"
+import { subscribeToLayoutChanges, useSliceRect } from "./useSlices"
 import { useStableCallback } from "./useStableCallback"
 
 interface SliceOverlayProps {
@@ -179,47 +179,38 @@ function useVisibleSlice(
 	postMessage: PostMessage,
 	enabled?: boolean,
 ) {
-	const previousSliceIdRef = useRef<string | undefined | null>(null)
 	useLayoutEffect(() => {
-		if (!enabled) {
-			previousSliceIdRef.current = null
-			return
-		}
+		if (!enabled) return
 
-		let frame: number | undefined
+		let previous: string | undefined | null = null
 		function report() {
-			frame = undefined
 			const sliceId = getVisibleSliceId(slices)
-			if (previousSliceIdRef.current === sliceId) return
-			previousSliceIdRef.current = sliceId
+			if (previous === sliceId) return
+			previous = sliceId
 			postMessage({ type: "prismic:embedded-preview:visible-slice", sliceId })
 		}
-		function schedule() {
-			if (frame === undefined) frame = requestAnimationFrame(report)
-		}
 
-		schedule()
-		layout.addEventListener("change", schedule)
-		return () => {
-			layout.removeEventListener("change", schedule)
-			if (frame !== undefined) cancelAnimationFrame(frame)
-		}
+		report()
+		return subscribeToLayoutChanges(layout, report)
 	}, [enabled, slices, layout, postMessage])
 }
 
 function getVisibleSliceId(slices: Slice[]) {
 	const top = window.scrollY
-	const bottom = top + window.innerHeight
-	// Match Form’s 24px scroll margin. The last slice may never reach the top.
-	const atEnd = top > 0 && bottom >= document.documentElement.scrollHeight - 1
+	const height = window.innerHeight
+	const maxScroll = document.documentElement.scrollHeight - height
+	// Move the tracking point through the viewport so short slices near the end get a turn.
+	const progress = maxScroll > 0 ? Math.min(1, Math.max(0, top / maxScroll)) : 0
+	const target = top + progress * height
 	let lastVisible: string | undefined
 	for (const slice of slices) {
 		const rect = measureSliceMarkerRange(slice)
-		if (!rect || rect.height <= 0 || rect.top >= bottom || rect.top + rect.height <= top) continue
-		if (!atEnd && rect.top + rect.height > top + 25) return slice.sliceId
+		if (!rect || rect.height <= 0 || rect.top >= top + height || rect.top + rect.height <= top)
+			continue
+		if (rect.top + rect.height > target) return slice.sliceId
 		lastVisible = slice.sliceId
 	}
-	return atEnd ? lastVisible : undefined
+	return lastVisible
 }
 
 function useScrollToSlice(

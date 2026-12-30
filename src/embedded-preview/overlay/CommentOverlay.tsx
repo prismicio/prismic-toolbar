@@ -34,7 +34,7 @@ import {
 } from "./comment-overlay-geometry"
 import type { PinDocumentPosition, PinLayout } from "./comment-overlay-geometry"
 import type { SliceMarkerRange } from "./slice-overlay-geometry"
-import { isSameRect } from "./useSlices"
+import { isSameRect, subscribeToLayoutChanges } from "./useSlices"
 
 interface CommentOverlayProps {
 	ranges: SliceMarkerRange[]
@@ -360,25 +360,6 @@ function usePinLayout(ranges: SliceMarkerRange[] | undefined, layout: EventTarge
 	}, [ranges, layout])
 
 	return pinLayout
-}
-
-function subscribeToLayoutChanges(layout: EventTarget, update: () => void) {
-	let frame: number | undefined
-
-	function schedule() {
-		// Batch layout events to avoid measuring and rerendering pins repeatedly in one frame.
-		if (frame !== undefined) return
-		frame = requestAnimationFrame(() => {
-			frame = undefined
-			update()
-		})
-	}
-
-	layout.addEventListener("change", schedule)
-	return () => {
-		layout.removeEventListener("change", schedule)
-		if (frame !== undefined) cancelAnimationFrame(frame)
-	}
 }
 
 function sameLayout(a: PinLayout, b: PinLayout) {

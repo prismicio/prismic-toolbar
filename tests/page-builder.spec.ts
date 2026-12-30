@@ -5,17 +5,24 @@ import { expect, PageBuilder, test, Website } from "./infra/test"
 test.use({ viewport: { width: 1920, height: 1080 } })
 
 test.describe("push", () => {
-	test("Content can follow the visible slice even when the last slice cannot reach the top", async ({
+	test("Content follows short slices before the page reaches the bottom", async ({
 		page,
-		doc,
+		repository,
 		pageBuilder,
 	}) => {
+		const doc = await repository.createDocument({
+			slices: ["First", "Middle", "Last"].map((text) => ({
+				id: crypto.randomUUID(),
+				variation: "default",
+				text,
+			})),
+		})
 		await pageBuilder.open(doc, { mode: "push" })
-		const [first, second] = doc.content.slices
-		const sections = pageBuilder.preview.locator("section")
-		await expect(sections).toHaveCount(2)
-		await sections.last().evaluate((element) => {
-			element.style.minHeight = "100px"
+		const [first, middle, last] = doc.content.slices
+		const sections = pageBuilder.preview.locator("main section")
+		await expect(sections).toHaveCount(3)
+		await pageBuilder.frame.addStyleTag({
+			content: "section { min-height: 25vh } section:first-of-type { min-height: 90vh }",
 		})
 		const visible = await page.evaluateHandle(() => {
 			const state = { sliceId: "" }
@@ -39,8 +46,12 @@ test.describe("push", () => {
 		})
 		const current = () => visible.evaluate((state) => state.sliceId)
 		await expect.poll(current).toBe(`text_block$${first!.id}`)
+		await pageBuilder.frame.evaluate(() => {
+			window.scrollTo(0, (document.documentElement.scrollHeight - window.innerHeight) * 0.75)
+		})
+		await expect.poll(current).toBe(`text_block$${middle!.id}`)
 		await sections.last().evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
-		await expect.poll(current).toBe(`text_block$${second!.id}`)
+		await expect.poll(current).toBe(`text_block$${last!.id}`)
 		await sections.first().evaluate(() => scrollTo(0, 0))
 		await expect.poll(current).toBe(`text_block$${first!.id}`)
 		await sections.evaluateAll((elements) =>
