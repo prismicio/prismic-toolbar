@@ -45,7 +45,7 @@ test.describe("push", () => {
 		await expect.poll(current).toBe(`text_block$${first!.id}`)
 		await sections.evaluateAll((elements) =>
 			elements.forEach((element) => {
-				element.hidden = true
+				element.style.display = "none"
 			}),
 		)
 		await expect.poll(current).toBe("")
