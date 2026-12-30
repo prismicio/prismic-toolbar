@@ -179,10 +179,10 @@ function useVisibleSlice(
 	postMessage: PostMessage,
 	enabled?: boolean,
 ) {
-	const previous = useRef<string | undefined | null>(null)
+	const previousSliceIdRef = useRef<string | undefined | null>(null)
 	useLayoutEffect(() => {
 		if (!enabled) {
-			previous.current = null
+			previousSliceIdRef.current = null
 			return
 		}
 
@@ -190,8 +190,8 @@ function useVisibleSlice(
 		function report() {
 			frame = undefined
 			const sliceId = getVisibleSliceId(slices)
-			if (previous.current === sliceId) return
-			previous.current = sliceId
+			if (previousSliceIdRef.current === sliceId) return
+			previousSliceIdRef.current = sliceId
 			postMessage({ type: "prismic:embedded-preview:visible-slice", sliceId })
 		}
 		function schedule() {
