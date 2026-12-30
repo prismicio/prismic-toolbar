@@ -5,7 +5,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks"
 import { isScrollToSliceMessage, isSliceOverlayMessage } from "../message-protocol"
 import type { MessageHandler, PostMessage, SubscribeToMessages } from "../message-protocol"
 import { scrollToSlice } from "./scroll-to-slice"
-import { findSliceAtElement } from "./slice-overlay-geometry"
+import { findSliceAtElement, measureSliceMarkerRange } from "./slice-overlay-geometry"
 import type { Slice } from "./slice-overlay-geometry"
 import { useSliceRect } from "./useSlices"
 import { useStableCallback } from "./useStableCallback"
@@ -20,7 +20,8 @@ interface SliceOverlayProps {
 
 export function SliceOverlay(props: SliceOverlayProps) {
 	const { postMessage, subscribeToMessages, uiScale, slices, layout } = props
-	const { selectedSliceId, readOnly, agentEnabled } = useSliceOverlayState(subscribeToMessages)
+	const { selectedSliceId, readOnly, agentEnabled, reportVisibleSlice } =
+		useSliceOverlayState(subscribeToMessages)
 
 	const selectedSlice = useSelectedSlice(slices, selectedSliceId)
 	const hoveredSlice = useHoveredSlice(slices)
@@ -29,6 +30,7 @@ export function SliceOverlay(props: SliceOverlayProps) {
 		hoveredSlice,
 	)
 
+	useVisibleSlice(slices, layout, postMessage, reportVisibleSlice)
 	useSliceSelection(slices, uiScale, postMessage)
 	useScrollToSlice(slices, uiScale, subscribeToMessages)
 
@@ -159,6 +161,7 @@ function useSliceOverlayState(subscribeToMessages: SubscribeToMessages) {
 		selectedSliceId?: string
 		readOnly?: boolean
 		agentEnabled?: boolean
+		reportVisibleSlice?: boolean
 	}>({})
 
 	useLayoutEffect(() => {
@@ -168,6 +171,52 @@ function useSliceOverlayState(subscribeToMessages: SubscribeToMessages) {
 	}, [subscribeToMessages])
 
 	return { ...state, readOnly: state.readOnly ?? true }
+}
+
+function useVisibleSlice(
+	slices: Slice[],
+	layout: EventTarget,
+	postMessage: PostMessage,
+	enabled?: boolean,
+) {
+	useLayoutEffect(() => {
+		if (!enabled) return
+
+		let frame: number | undefined
+		let previous: string | undefined | null = null
+		function report() {
+			frame = undefined
+			const sliceId = getVisibleSliceId(slices)
+			if (previous === sliceId) return
+			previous = sliceId
+			postMessage({ type: "prismic:embedded-preview:visible-slice", sliceId })
+		}
+		function schedule() {
+			if (frame === undefined) frame = requestAnimationFrame(report)
+		}
+
+		schedule()
+		layout.addEventListener("change", schedule)
+		return () => {
+			layout.removeEventListener("change", schedule)
+			if (frame !== undefined) cancelAnimationFrame(frame)
+		}
+	}, [enabled, slices, layout, postMessage])
+}
+
+function getVisibleSliceId(slices: Slice[]) {
+	const top = window.scrollY
+	const bottom = top + window.innerHeight
+	// Match Form’s 24px scroll margin. The last slice may never reach the top.
+	const atEnd = top > 0 && bottom >= document.documentElement.scrollHeight - 1
+	let lastVisible: string | undefined
+	for (const slice of slices) {
+		const rect = measureSliceMarkerRange(slice)
+		if (!rect || rect.height <= 0 || rect.top >= bottom || rect.top + rect.height <= top) continue
+		if (!atEnd && rect.top + rect.height > top + 25) return slice.sliceId
+		lastVisible = slice.sliceId
+	}
+	return atEnd ? lastVisible : undefined
 }
 
 function useScrollToSlice(

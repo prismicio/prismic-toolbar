@@ -5,6 +5,52 @@ import { expect, PageBuilder, test, Website } from "./infra/test"
 test.use({ viewport: { width: 1920, height: 1080 } })
 
 test.describe("push", () => {
+	test("Content can follow the visible slice even when the last slice cannot reach the top", async ({
+		page,
+		doc,
+		pageBuilder,
+	}) => {
+		await pageBuilder.open(doc, { mode: "push" })
+		const [first, second] = doc.content.slices
+		const sections = pageBuilder.preview.locator("section")
+		await expect(sections).toHaveCount(2)
+		await sections.last().evaluate((element) => {
+			element.style.minHeight = "100px"
+		})
+		const visible = await page.evaluateHandle(() => {
+			const state = { sliceId: "" }
+			const frame = document.querySelector<HTMLIFrameElement>(
+				'iframe[name^="prismic:embedded-preview"]',
+			)!.contentWindow!
+			addEventListener("message", ({ data, source }) => {
+				if (source === frame && data.type === "prismic:embedded-preview:visible-slice") {
+					state.sliceId = data.sliceId ?? ""
+				}
+			})
+			frame.postMessage(
+				{
+					type: "prismic:embedded-preview:set-slice-overlay",
+					reportVisibleSlice: true,
+					readOnly: false,
+				},
+				"*",
+			)
+			return state
+		})
+		const current = () => visible.evaluate((state) => state.sliceId)
+		await expect.poll(current).toBe(`text_block$${first!.id}`)
+		await sections.last().evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
+		await expect.poll(current).toBe(`text_block$${second!.id}`)
+		await sections.first().evaluate(() => scrollTo(0, 0))
+		await expect.poll(current).toBe(`text_block$${first!.id}`)
+		await sections.evaluateAll((elements) =>
+			elements.forEach((element) => {
+				element.hidden = true
+			}),
+		)
+		await expect.poll(current).toBe("")
+	})
+
 	test("offers slice AI on hovered and selected slices only when enabled on editable documents", async ({
 		page,
 		doc,
