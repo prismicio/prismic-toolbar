@@ -10,7 +10,7 @@ import type {
 	SubscribeToMessages,
 } from "../message-protocol"
 import { scrollToSlice } from "./scroll-to-slice"
-import { findSliceAtElement } from "./slice-overlay-geometry"
+import { findSliceAtElement, websiteElementAtPoint } from "./slice-overlay-geometry"
 import type { Slice } from "./slice-overlay-geometry"
 import { subscribeToLayoutChanges, useSliceRect } from "./useSlices"
 import { useStableCallback } from "./useStableCallback"
@@ -25,12 +25,17 @@ interface SliceOverlayProps {
 
 export function SliceOverlay(props: SliceOverlayProps) {
 	const { postMessage, subscribeToMessages, uiScale, slices, layout } = props
-	const { selectedSliceId, hoveredSliceId, readOnly, agentEnabled, reportHoveredSlice } =
-		useSliceOverlayState(subscribeToMessages)
+	const {
+		selectedSliceId,
+		hoveredSliceId: contentHoverId,
+		readOnly,
+		agentEnabled,
+		reportHoveredSlice,
+	} = useSliceOverlayState(subscribeToMessages)
 
 	const selectedSlice = findSlice(slices, selectedSliceId)
 	const previewHover = useHoveredSlice(slices, layout)
-	const hoveredSlice = findSlice(slices, hoveredSliceId) ?? previewHover
+	const hoveredSlice = findSlice(slices, contentHoverId) ?? previewHover
 	const hoveredSliceDistance = useDistanceBetweenSelectedAndHoveredSlice(
 		selectedSlice,
 		hoveredSlice,
@@ -107,7 +112,7 @@ function useHoveredSlice(slices: Slice[], layout: EventTarget) {
 
 		// Scrolling or replacing a slice can move it under a stationary pointer.
 		const unsubscribe = subscribeToLayoutChanges(layout, () => {
-			if (pointer) setTarget(document.elementFromPoint(pointer.clientX, pointer.clientY))
+			if (pointer) setTarget(websiteElementAtPoint(pointer))
 		})
 
 		document.addEventListener("pointermove", track, { passive: true })

@@ -17,42 +17,23 @@ test.describe("push", () => {
 			})),
 		})
 		await pageBuilder.open(doc, { mode: "push" })
-		const [first, middle, last] = doc.content.slices
+		const ids = doc.content.slices.map((slice) => `text_block$${slice.id}`)
 		const sections = pageBuilder.preview.locator("main section")
 		await expect(sections).toHaveCount(3)
 		await pageBuilder.frame.addStyleTag({
 			content: "section { min-height: 100vh }",
 		})
-		const hovered = await pageBuilder.preview
-			.owner()
-			.evaluateHandle((iframe: HTMLIFrameElement) => {
-				const frame = iframe.contentWindow!
-				const state = { sliceId: "" }
-				addEventListener("message", ({ data, source }) => {
-					if (source === frame && data.type === "prismic:embedded-preview:hovered-slice") {
-						state.sliceId = data.sliceId ?? ""
-					}
-				})
-				frame.postMessage(
-					{
-						type: "prismic:embedded-preview:set-slice-overlay",
-						reportHoveredSlice: true,
-						readOnly: false,
-					},
-					"*",
-				)
-				return state
-			})
-		const current = () => hovered.evaluate((state) => state.sliceId)
+		const { reports, setOverlay } = await trackHover(pageBuilder)
+		await setOverlay()
 
 		await sections.first().hover()
-		await expect.poll(current).toBe(`text_block$${first!.id}`)
+		await expect.poll(reports).toEqual(ids.slice(0, 1))
 		await sections.nth(1).evaluate((section) => section.scrollIntoView())
-		await expect.poll(current).toBe(`text_block$${middle!.id}`)
+		await expect.poll(reports).toEqual(ids.slice(0, 2))
 		await sections.last().evaluate((section) => section.scrollIntoView())
-		await expect.poll(current).toBe(`text_block$${last!.id}`)
+		await expect.poll(reports).toEqual(ids)
 		await pageBuilder.page.mouse.move(0, 0)
-		await expect.poll(current).toBe("")
+		await expect.poll(reports).toEqual([...ids, null])
 	})
 
 	test("Content hover highlights a slice alongside the selection and clears independently", async ({
@@ -62,44 +43,46 @@ test.describe("push", () => {
 	}) => {
 		await pageBuilder.open(doc, { mode: "push" })
 		const [first, second] = doc.content.slices
-		await page.mouse.move(0, 0)
-		const reported = await page.evaluateHandle(() => {
-			const hover = { sliceId: undefined as string | undefined }
-			addEventListener("message", ({ data }) => {
-				if (data?.type === "prismic:embedded-preview:hovered-slice") hover.sliceId = data.sliceId
-			})
-			return hover
-		})
+		const { reports, setOverlay } = await trackHover(pageBuilder, `text_block$${first!.id}`)
 
-		// The deployed editor may not yet send Content panel hover.
-		async function hover(hoveredSliceId?: string) {
-			await pageBuilder.preview.owner().evaluate(
-				(frame: HTMLIFrameElement, message) => {
-					frame.contentWindow!.postMessage(message, "*")
-				},
-				{
-					type: "prismic:embedded-preview:set-slice-overlay",
-					selectedSliceId: `text_block$${first!.id}`,
-					hoveredSliceId,
-					reportHoveredSlice: true,
-				},
-			)
-		}
-
-		await hover(`text_block$${second!.id}`)
+		await setOverlay(`text_block$${second!.id}`)
 		await expect(pageBuilder.slice(second!)).toContainText("TextBlock • Default")
 		await expect(pageBuilder.slice(first!)).toBeVisible()
-		expect(await reported.evaluate((hover) => hover.sliceId)).toBeUndefined()
-		await hover()
+		await setOverlay()
 		await expect(pageBuilder.slice(second!)).toBeHidden()
 		await expect(pageBuilder.slice(first!)).toBeVisible()
-		await pageBuilder.preview.getByText("Second slice").hover()
-		await expect(pageBuilder.slice(second!)).toBeVisible()
-		await expect
-			.poll(() => reported.evaluate((hover) => hover.sliceId))
-			.toBe(`text_block$${second!.id}`)
+		// Only the real pointer should be reported, including when it crosses the selected slice.
+		await pageBuilder.preview.getByText("First slice").hover()
+		await expect.poll(reports).toEqual([`text_block$${first!.id}`])
 		await page.mouse.move(0, 0)
-		await expect.poll(() => reported.evaluate((hover) => hover.sliceId)).toBeUndefined()
+		await expect.poll(reports).toEqual([`text_block$${first!.id}`, null])
+	})
+
+	test("A page update keeps the hovered slice controls under a stationary pointer", async ({
+		page,
+		doc,
+		pageBuilder,
+	}) => {
+		await pageBuilder.open(doc, { mode: "push" })
+		const first = doc.content.slices[0]!
+		await pageBuilder.preview.getByText("First slice").hover()
+		const button = pageBuilder.slice(first).getByRole("button", { name: "Delete slice" })
+		await expect(button).toBeVisible()
+		const box = (await button.boundingBox())!
+		await page.mouse.move(0, 0)
+		await expect(button).toBeHidden()
+
+		// Enter directly where the button will appear, before the overlay exists.
+		await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+		await expect(button).toBeVisible()
+		const stayedVisible = await button.evaluate(async (element) => {
+			document.body.append(document.createElement("span"))
+			await new Promise<void>((resolve) =>
+				requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+			)
+			return element.isConnected && element.matches(":hover")
+		})
+		expect(stayedVisible).toBe(true)
 	})
 
 	test("offers slice AI on hovered and selected slices only when enabled on editable documents", async ({
@@ -482,3 +465,38 @@ test("ignores editors outside Prismic", async ({ context, doc, website }) => {
 	await frame.locator("body").evaluate(() => location.reload())
 	await expect(frame.getByTestId("payload")).toHaveText("Published")
 })
+
+// The deployed editor may predate hover support. Drive its side of the protocol here.
+async function trackHover(pageBuilder: PageBuilder, selectedSliceId?: string) {
+	await pageBuilder.page.mouse.move(0, 0)
+	const bridge = await pageBuilder.preview
+		.owner()
+		.evaluateHandle((iframe: HTMLIFrameElement, selectedSliceId) => {
+			const frame = iframe.contentWindow!
+			const reports: (string | null)[] = []
+			addEventListener("message", ({ data, source }) => {
+				if (source !== frame || data?.type !== "prismic:embedded-preview:hovered-slice") return
+				// Enabling reporting can send an initial empty state.
+				if (data.sliceId || reports.length) reports.push(data.sliceId ?? null)
+			})
+			return {
+				reports,
+				setOverlay(hoveredSliceId?: string) {
+					frame.postMessage(
+						{
+							type: "prismic:embedded-preview:set-slice-overlay",
+							selectedSliceId,
+							hoveredSliceId,
+							reportHoveredSlice: true,
+							readOnly: false,
+						},
+						"*",
+					)
+				},
+			}
+		}, selectedSliceId)
+	return {
+		reports: () => bridge.evaluate(({ reports }) => reports),
+		setOverlay: (id?: string) => bridge.evaluate((bridge, id) => bridge.setOverlay(id), id),
+	}
+}

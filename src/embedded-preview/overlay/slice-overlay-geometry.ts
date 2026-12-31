@@ -87,6 +87,15 @@ export function measureSliceMarkerRange(range: SliceMarkerRange): SliceRect | un
 	}
 }
 
+// Overlay controls live in a shadow root above the website.
+export function websiteElementAtPoint({ clientX, clientY }: MouseEvent) {
+	return (
+		document
+			.elementsFromPoint(clientX, clientY)
+			.find((element) => element.id !== "prismic-embedded-preview-overlay") ?? null
+	)
+}
+
 export function findSliceAtElement<T extends SliceMarkerRange>(
 	slices: T[],
 	target: Element | null,
