@@ -104,6 +104,7 @@ const scrollToPinMessageSchema = z.object({
 const sliceOverlayMessageSchema = z.object({
 	type: z.literal(setSliceOverlayMessageType),
 	selectedSliceId: z.optional(nonemptyStringSchema),
+	hoveredSliceId: z.optional(nonemptyStringSchema),
 	readOnly: z.optional(z.boolean()),
 	agentEnabled: z.optional(z.boolean()),
 	reportHoveredSlice: z.optional(z.boolean()),

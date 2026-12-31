@@ -25,22 +25,24 @@ interface SliceOverlayProps {
 
 export function SliceOverlay(props: SliceOverlayProps) {
 	const { postMessage, subscribeToMessages, uiScale, slices, layout } = props
-	const { selectedSliceId, readOnly, agentEnabled, reportHoveredSlice } =
+	const { selectedSliceId, hoveredSliceId, readOnly, agentEnabled, reportHoveredSlice } =
 		useSliceOverlayState(subscribeToMessages)
 
-	const selectedSlice = useSelectedSlice(slices, selectedSliceId)
-	const hoveredSlice = useHoveredSlice(slices, layout)
+	const selectedSlice = findSlice(slices, selectedSliceId)
+	const previewHover = useHoveredSlice(slices, layout)
+	const hoveredSlice = findSlice(slices, hoveredSliceId) ?? previewHover
 	const hoveredSliceDistance = useDistanceBetweenSelectedAndHoveredSlice(
 		selectedSlice,
 		hoveredSlice,
 	)
 
-	const hoveredSliceId = hoveredSlice?.sliceId
+	// Only report the website pointer, never echo a Content row hover.
+	const previewHoverId = previewHover?.sliceId
 	useLayoutEffect(() => {
 		if (reportHoveredSlice) {
-			postMessage({ type: "prismic:embedded-preview:hovered-slice", sliceId: hoveredSliceId })
+			postMessage({ type: "prismic:embedded-preview:hovered-slice", sliceId: previewHoverId })
 		}
-	}, [reportHoveredSlice, hoveredSliceId, postMessage])
+	}, [reportHoveredSlice, previewHoverId, postMessage])
 
 	useSliceSelection(slices, uiScale, postMessage)
 	useScrollToSlice(slices, uiScale, subscribeToMessages)
@@ -78,9 +80,9 @@ function useDistanceBetweenSelectedAndHoveredSlice(selectedSlice?: Slice, hovere
 	return hoveredSlice.index - selectedSlice.index
 }
 
-function useSelectedSlice(slices: Slice[], selectedSliceId?: string) {
-	if (!selectedSliceId) return undefined
-	return slices.find((slice) => slice.sliceId === selectedSliceId)
+function findSlice(slices: Slice[], sliceId?: string) {
+	if (!sliceId) return undefined
+	return slices.find((slice) => slice.sliceId === sliceId)
 }
 
 function useHoveredSlice(slices: Slice[], layout: EventTarget) {
@@ -165,9 +167,7 @@ function useSliceSelection(slices: Slice[], uiScale: number, postMessage: PostMe
 }
 
 function useSliceOverlayState(subscribeToMessages: SubscribeToMessages) {
-	const [state, setState] = useState<SetSliceOverlayMessage>({
-		type: "prismic:embedded-preview:set-slice-overlay",
-	})
+	const [state, setState] = useState<SetSliceOverlayMessage>()
 
 	useLayoutEffect(() => {
 		return subscribeToMessages(({ data }) => {
@@ -175,7 +175,7 @@ function useSliceOverlayState(subscribeToMessages: SubscribeToMessages) {
 		})
 	}, [subscribeToMessages])
 
-	return { ...state, readOnly: state.readOnly ?? true }
+	return { ...state, readOnly: state?.readOnly ?? true }
 }
 
 function useScrollToSlice(
