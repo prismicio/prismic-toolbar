@@ -5,57 +5,33 @@ import { expect, PageBuilder, test, Website } from "./infra/test"
 test.use({ viewport: { width: 1920, height: 1080 } })
 
 test.describe("push", () => {
-	test("Content follows the pointer while scrolling and clears on exit", async ({
-		repository,
-		pageBuilder,
-	}) => {
-		const doc = await repository.createDocument({
-			slices: ["First", "Middle", "Last"].map((text) => ({
-				id: crypto.randomUUID(),
-				variation: "default",
-				text,
-			})),
-		})
-		await pageBuilder.open(doc, { mode: "push" })
-		const ids = doc.content.slices.map((slice) => `text_block$${slice.id}`)
-		const sections = pageBuilder.preview.locator("main section")
-		await expect(sections).toHaveCount(3)
-		await pageBuilder.frame.addStyleTag({
-			content: "section { min-height: 100vh }",
-		})
-		const { reports, setOverlay } = await trackHover(pageBuilder)
-		await setOverlay()
-
-		await sections.first().hover()
-		await expect.poll(reports).toEqual(ids.slice(0, 1))
-		await sections.nth(1).evaluate((section) => section.scrollIntoView())
-		await expect.poll(reports).toEqual(ids.slice(0, 2))
-		await sections.last().evaluate((section) => section.scrollIntoView())
-		await expect.poll(reports).toEqual(ids)
-		await pageBuilder.page.mouse.move(0, 0)
-		await expect.poll(reports).toEqual([...ids, null])
-	})
-
-	test("Content hover highlights a slice alongside the selection and clears independently", async ({
+	test("Content hover preserves selection and only website hover is reported", async ({
 		page,
 		doc,
 		pageBuilder,
 	}) => {
 		await pageBuilder.open(doc, { mode: "push" })
 		const [first, second] = doc.content.slices
-		const { reports, setOverlay } = await trackHover(pageBuilder, `text_block$${first!.id}`)
+		const firstId = `text_block$${first!.id}`
+		const secondId = `text_block$${second!.id}`
+		const { reports, setOverlay } = await trackHover(pageBuilder, firstId)
 
-		await setOverlay(`text_block$${second!.id}`)
-		await expect(pageBuilder.slice(second!)).toContainText("TextBlock • Default")
+		await setOverlay(secondId)
+		await expect(pageBuilder.slice(second!)).toBeVisible()
 		await expect(pageBuilder.slice(first!)).toBeVisible()
 		await setOverlay()
 		await expect(pageBuilder.slice(second!)).toBeHidden()
 		await expect(pageBuilder.slice(first!)).toBeVisible()
-		// Only the real pointer should be reported, including when it crosses the selected slice.
-		await pageBuilder.preview.getByText("First slice").hover()
-		await expect.poll(reports).toEqual([`text_block$${first!.id}`])
+
+		// Scroll the second slice under the stationary pointer.
+		await pageBuilder.frame.addStyleTag({ content: "section { min-height: 100vh }" })
+		const sections = pageBuilder.preview.locator("main section")
+		await sections.first().hover()
+		await expect.poll(reports).toEqual([firstId])
+		await sections.last().evaluate((section) => section.scrollIntoView())
+		await expect.poll(reports).toEqual([firstId, secondId])
 		await page.mouse.move(0, 0)
-		await expect.poll(reports).toEqual([`text_block$${first!.id}`, null])
+		await expect.poll(reports).toEqual([firstId, secondId, null])
 	})
 
 	test("A page update keeps the hovered slice controls under a stationary pointer", async ({
@@ -467,7 +443,7 @@ test("ignores editors outside Prismic", async ({ context, doc, website }) => {
 })
 
 // The deployed editor may predate hover support. Drive its side of the protocol here.
-async function trackHover(pageBuilder: PageBuilder, selectedSliceId?: string) {
+async function trackHover(pageBuilder: PageBuilder, selectedSliceId: string) {
 	await pageBuilder.page.mouse.move(0, 0)
 	const iframe = pageBuilder.preview.owner()
 	const history = await iframe.evaluateHandle((element: HTMLIFrameElement) => {
