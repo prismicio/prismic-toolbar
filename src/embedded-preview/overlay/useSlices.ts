@@ -81,6 +81,25 @@ export function useSlices(subscribeToMessages: SubscribeToMessages) {
 	return { slices, ranges, layout }
 }
 
+export function subscribeToLayoutChanges(layout: EventTarget, update: () => void) {
+	let frame: number | undefined
+
+	function schedule() {
+		// Batch layout events to avoid measuring and rerendering overlays repeatedly in one frame.
+		if (frame !== undefined) return
+		frame = requestAnimationFrame(() => {
+			frame = undefined
+			update()
+		})
+	}
+
+	layout.addEventListener("change", schedule)
+	return () => {
+		layout.removeEventListener("change", schedule)
+		if (frame !== undefined) cancelAnimationFrame(frame)
+	}
+}
+
 /** Measures a highlighted slice, again whenever `layout` fires. */
 export function useSliceRect(slice: Slice, layout: EventTarget) {
 	const [rect, setRect] = useState<SliceRect>()

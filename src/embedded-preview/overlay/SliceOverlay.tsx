@@ -1,13 +1,18 @@
 import type { TargetedMouseEvent } from "preact"
 import type { SVGProps } from "preact/compat"
-import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks"
+import { useLayoutEffect, useMemo, useState } from "preact/hooks"
 
 import { isScrollToSliceMessage, isSliceOverlayMessage } from "../message-protocol"
-import type { MessageHandler, PostMessage, SubscribeToMessages } from "../message-protocol"
+import type {
+	MessageHandler,
+	PostMessage,
+	SetSliceOverlayMessage,
+	SubscribeToMessages,
+} from "../message-protocol"
 import { scrollToSlice } from "./scroll-to-slice"
-import { findSliceAtElement } from "./slice-overlay-geometry"
+import { findSliceAtElement, websiteElementAtPoint } from "./slice-overlay-geometry"
 import type { Slice } from "./slice-overlay-geometry"
-import { useSliceRect } from "./useSlices"
+import { subscribeToLayoutChanges, useSliceRect } from "./useSlices"
 import { useStableCallback } from "./useStableCallback"
 
 interface SliceOverlayProps {
@@ -20,14 +25,29 @@ interface SliceOverlayProps {
 
 export function SliceOverlay(props: SliceOverlayProps) {
 	const { postMessage, subscribeToMessages, uiScale, slices, layout } = props
-	const { selectedSliceId, readOnly, agentEnabled } = useSliceOverlayState(subscribeToMessages)
+	const {
+		selectedSliceId,
+		hoveredSliceId: contentHoverId,
+		readOnly,
+		agentEnabled,
+		reportHoveredSlice,
+	} = useSliceOverlayState(subscribeToMessages)
 
-	const selectedSlice = useSelectedSlice(slices, selectedSliceId)
-	const hoveredSlice = useHoveredSlice(slices)
+	const selectedSlice = findSlice(slices, selectedSliceId)
+	const previewHover = useHoveredSlice(slices, layout)
+	const hoveredSlice = findSlice(slices, contentHoverId) ?? previewHover
 	const hoveredSliceDistance = useDistanceBetweenSelectedAndHoveredSlice(
 		selectedSlice,
 		hoveredSlice,
 	)
+
+	// Only report the website pointer, never echo a Content row hover.
+	const previewHoverId = previewHover?.sliceId
+	useLayoutEffect(() => {
+		if (reportHoveredSlice) {
+			postMessage({ type: "prismic:embedded-preview:hovered-slice", sliceId: previewHoverId })
+		}
+	}, [reportHoveredSlice, previewHoverId, postMessage])
 
 	useSliceSelection(slices, uiScale, postMessage)
 	useScrollToSlice(slices, uiScale, subscribeToMessages)
@@ -65,28 +85,35 @@ function useDistanceBetweenSelectedAndHoveredSlice(selectedSlice?: Slice, hovere
 	return hoveredSlice.index - selectedSlice.index
 }
 
-function useSelectedSlice(slices: Slice[], selectedSliceId?: string) {
-	if (!selectedSliceId) return undefined
-	return slices.find((slice) => slice.sliceId === selectedSliceId)
+function findSlice(slices: Slice[], sliceId?: string) {
+	if (!sliceId) return undefined
+	return slices.find((slice) => slice.sliceId === sliceId)
 }
 
-function useHoveredSlice(slices: Slice[]) {
+function useHoveredSlice(slices: Slice[], layout: EventTarget) {
 	const [target, setTarget] = useState<Element | null>(null)
-	const pointer = useRef<PointerEvent | undefined>(undefined)
 
 	// Slice highlights remain pointer-transparent so they do not block the preview. Hover and slice
 	// selection therefore use document events. Interactive controls added to a highlight should use
 	// `pointer-events: auto` and regular `onClick` handlers because they intentionally cover the page.
 	useLayoutEffect(() => {
+		let pointer: PointerEvent | undefined
+
 		function track(event: PointerEvent) {
 			const hoverTarget = event.target instanceof Element ? event.target : null
-			pointer.current = event
+			pointer = event
 			setTarget(hoverTarget)
 		}
 
 		function clear() {
+			pointer = undefined
 			setTarget(null)
 		}
+
+		// Scrolling or replacing a slice can move it under a stationary pointer.
+		const unsubscribe = subscribeToLayoutChanges(layout, () => {
+			if (pointer) setTarget(websiteElementAtPoint(pointer))
+		})
 
 		document.addEventListener("pointermove", track, { passive: true })
 		document.addEventListener("pointerover", track, { passive: true })
@@ -94,25 +121,15 @@ function useHoveredSlice(slices: Slice[]) {
 		window.addEventListener("blur", clear)
 
 		return () => {
+			unsubscribe()
 			document.removeEventListener("pointermove", track)
 			document.removeEventListener("pointerover", track)
 			document.documentElement.removeEventListener("pointerleave", clear)
 			window.removeEventListener("blur", clear)
 		}
-	}, [])
+	}, [layout])
 
-	// Browsers don't reliably send pointer events when the hovered element is replaced under a still
-	// pointer, like when the editor re-renders the hovered slice.
-	useLayoutEffect(() => {
-		const event = pointer.current
-		if (event && target?.isConnected === false) {
-			setTarget(document.elementFromPoint(event.clientX, event.clientY))
-		}
-	}, [slices, target])
-
-	const slice = useMemo(() => findSliceAtElement(slices, target), [slices, target])
-
-	return slice
+	return useMemo(() => findSliceAtElement(slices, target), [slices, target])
 }
 
 const interactiveElementSelector = [
@@ -155,11 +172,7 @@ function useSliceSelection(slices: Slice[], uiScale: number, postMessage: PostMe
 }
 
 function useSliceOverlayState(subscribeToMessages: SubscribeToMessages) {
-	const [state, setState] = useState<{
-		selectedSliceId?: string
-		readOnly?: boolean
-		agentEnabled?: boolean
-	}>({})
+	const [state, setState] = useState<SetSliceOverlayMessage>()
 
 	useLayoutEffect(() => {
 		return subscribeToMessages(({ data }) => {
@@ -167,7 +180,7 @@ function useSliceOverlayState(subscribeToMessages: SubscribeToMessages) {
 		})
 	}, [subscribeToMessages])
 
-	return { ...state, readOnly: state.readOnly ?? true }
+	return { ...state, readOnly: state?.readOnly ?? true }
 }
 
 function useScrollToSlice(

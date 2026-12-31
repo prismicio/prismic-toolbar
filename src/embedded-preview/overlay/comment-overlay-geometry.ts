@@ -1,6 +1,10 @@
 import { hasSliceAnchor } from "../message-protocol"
 import type { PinPosition, PinRect } from "../message-protocol"
-import { findSliceAtElement, measureSliceMarkerRange } from "./slice-overlay-geometry"
+import {
+	findSliceAtElement,
+	measureSliceMarkerRange,
+	websiteElementAtPoint,
+} from "./slice-overlay-geometry"
 import type { SliceMarkerRange, SliceRect } from "./slice-overlay-geometry"
 
 const boundaryPadding = 4
@@ -19,11 +23,7 @@ export function getPinPosition(
 	if (!width || !height) return
 
 	const page = { xRatio: clamp(event.pageX / width), yRatio: clamp(event.pageY / height) }
-	// The placement layer lives inside the overlay's shadow root.
-	const target = document
-		.elementsFromPoint(event.clientX, event.clientY)
-		.find((element) => element.id !== "prismic-embedded-preview-overlay")
-	const range = findSliceAtElement(ranges, target ?? null)
+	const range = findSliceAtElement(ranges, websiteElementAtPoint(event))
 	if (!range || !findUniqueRange(ranges, range.sliceId)) return page
 
 	const rect = measureSliceMarkerRange(range)
