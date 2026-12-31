@@ -469,34 +469,30 @@ test("ignores editors outside Prismic", async ({ context, doc, website }) => {
 // The deployed editor may predate hover support. Drive its side of the protocol here.
 async function trackHover(pageBuilder: PageBuilder, selectedSliceId?: string) {
 	await pageBuilder.page.mouse.move(0, 0)
-	const bridge = await pageBuilder.preview
-		.owner()
-		.evaluateHandle((iframe: HTMLIFrameElement, selectedSliceId) => {
-			const frame = iframe.contentWindow!
-			const reports: (string | null)[] = []
-			addEventListener("message", ({ data, source }) => {
-				if (source !== frame || data?.type !== "prismic:embedded-preview:hovered-slice") return
-				// Enabling reporting can send an initial empty state.
-				if (data.sliceId || reports.length) reports.push(data.sliceId ?? null)
-			})
-			return {
-				reports,
-				setOverlay(hoveredSliceId?: string) {
-					frame.postMessage(
-						{
-							type: "prismic:embedded-preview:set-slice-overlay",
-							selectedSliceId,
-							hoveredSliceId,
-							reportHoveredSlice: true,
-							readOnly: false,
-						},
-						"*",
-					)
-				},
-			}
-		}, selectedSliceId)
-	return {
-		reports: () => bridge.evaluate(({ reports }) => reports),
-		setOverlay: (id?: string) => bridge.evaluate((bridge, id) => bridge.setOverlay(id), id),
+	const iframe = pageBuilder.preview.owner()
+	const history = await iframe.evaluateHandle((element: HTMLIFrameElement) => {
+		const reports: (string | null)[] = []
+		addEventListener("message", ({ data, source }) => {
+			if (source !== element.contentWindow) return
+			if (data?.type !== "prismic:embedded-preview:hovered-slice") return
+			// Enabling reporting can send an initial empty state.
+			if (data.sliceId || reports.length) reports.push(data.sliceId ?? null)
+		})
+		return reports
+	})
+
+	function setOverlay(hoveredSliceId?: string) {
+		return iframe.evaluate(
+			(element: HTMLIFrameElement, message) => element.contentWindow!.postMessage(message, "*"),
+			{
+				type: "prismic:embedded-preview:set-slice-overlay",
+				selectedSliceId,
+				hoveredSliceId,
+				reportHoveredSlice: true,
+				readOnly: false,
+			},
+		)
 	}
+
+	return { reports: () => history.jsonValue(), setOverlay }
 }

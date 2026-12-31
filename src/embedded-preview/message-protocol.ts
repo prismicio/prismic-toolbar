@@ -14,6 +14,7 @@ const placeCommentMessageType = "prismic:embedded-preview:place-comment"
 const setSliceOverlayMessageType = "prismic:embedded-preview:set-slice-overlay"
 const scrollToSliceMessageType = "prismic:embedded-preview:scroll-to-slice"
 const askSliceAgentMessageType = "prismic:embedded-preview:ask-slice-agent"
+const hoveredSliceMessageType = "prismic:embedded-preview:hovered-slice"
 const selectSliceMessageType = "prismic:embedded-preview:select-slice"
 const moveSliceMessageType = "prismic:embedded-preview:move-slice"
 const insertSliceMessageType = "prismic:embedded-preview:insert-slice"
@@ -141,6 +142,10 @@ type PlaceCommentMessage = PinPosition & {
 	type: typeof placeCommentMessageType
 	rect: PinRect
 }
+type HoveredSliceMessage = {
+	type: typeof hoveredSliceMessageType
+	sliceId?: string
+}
 type SelectSliceMessage = {
 	type: typeof selectSliceMessageType
 	sliceId: string
@@ -207,7 +212,7 @@ export type Message =
 	| PlaceCommentMessage
 	| SelectPinMessage
 	| SelectSliceMessage
-	| { type: "prismic:embedded-preview:hovered-slice"; sliceId?: string }
+	| HoveredSliceMessage
 	| AskSliceAgentMessage
 	| MoveSliceMessage
 	| InsertSliceMessage
