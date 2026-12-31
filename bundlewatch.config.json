@@ -20,7 +20,7 @@
 		},
 		{
 			"path": "./dist/prismic-toolbar/*/embedded-preview.js",
-			"maxSize": "64KB"
+			"maxSize": "63KB"
 		},
 		{
 			"path": "./dist/prismic-toolbar/*/shell.html",
