@@ -5,7 +5,7 @@ import { expect, PageBuilder, test, Website } from "./infra/test"
 test.use({ viewport: { width: 1920, height: 1080 } })
 
 test.describe("push", () => {
-	test("Content follows short slices before the page reaches the bottom", async ({
+	test("Content follows the pointer while scrolling and clears on exit", async ({
 		repository,
 		pageBuilder,
 	}) => {
@@ -21,49 +21,37 @@ test.describe("push", () => {
 		const sections = pageBuilder.preview.locator("main section")
 		await expect(sections).toHaveCount(3)
 		await pageBuilder.frame.addStyleTag({
-			content: "section { min-height: 25vh } section:first-of-type { min-height: 90vh }",
+			content: "section { min-height: 100vh }",
 		})
-		const visible = await pageBuilder.preview
+		const hovered = await pageBuilder.preview
 			.owner()
 			.evaluateHandle((iframe: HTMLIFrameElement) => {
 				const frame = iframe.contentWindow!
 				const state = { sliceId: "" }
 				addEventListener("message", ({ data, source }) => {
-					if (source === frame && data.type === "prismic:embedded-preview:visible-slice") {
+					if (source === frame && data.type === "prismic:embedded-preview:hovered-slice") {
 						state.sliceId = data.sliceId ?? ""
 					}
 				})
 				frame.postMessage(
 					{
 						type: "prismic:embedded-preview:set-slice-overlay",
-						reportVisibleSlice: true,
+						reportHoveredSlice: true,
 						readOnly: false,
 					},
 					"*",
 				)
 				return state
 			})
-		const current = () => visible.evaluate((state) => state.sliceId)
-		function scrollToProgress(progress: number) {
-			return pageBuilder.frame.evaluate((progress) => {
-				const maxScroll = document.documentElement.scrollHeight - window.innerHeight
-				window.scrollTo(0, maxScroll * progress)
-			}, progress)
-		}
+		const current = () => hovered.evaluate((state) => state.sliceId)
 
+		await sections.first().hover()
 		await expect.poll(current).toBe(`text_block$${first!.id}`)
-		await scrollToProgress(0.75)
+		await sections.nth(1).evaluate((section) => section.scrollIntoView())
 		await expect.poll(current).toBe(`text_block$${middle!.id}`)
-		await scrollToProgress(1)
+		await sections.last().evaluate((section) => section.scrollIntoView())
 		await expect.poll(current).toBe(`text_block$${last!.id}`)
-		await scrollToProgress(0)
-		await expect.poll(current).toBe(`text_block$${first!.id}`)
-
-		await sections.evaluateAll((elements) =>
-			elements.forEach((element) => {
-				element.style.display = "none"
-			}),
-		)
+		await pageBuilder.page.mouse.move(0, 0)
 		await expect.poll(current).toBe("")
 	})
 

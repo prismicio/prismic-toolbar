@@ -106,7 +106,7 @@ const sliceOverlayMessageSchema = z.object({
 	selectedSliceId: z.optional(nonemptyStringSchema),
 	readOnly: z.optional(z.boolean()),
 	agentEnabled: z.optional(z.boolean()),
-	reportVisibleSlice: z.optional(z.boolean()),
+	reportHoveredSlice: z.optional(z.boolean()),
 })
 
 const scrollToSliceMessageSchema = z.object({
@@ -206,7 +206,7 @@ export type Message =
 	| PlaceCommentMessage
 	| SelectPinMessage
 	| SelectSliceMessage
-	| { type: "prismic:embedded-preview:visible-slice"; sliceId?: string }
+	| { type: "prismic:embedded-preview:hovered-slice"; sliceId?: string }
 	| AskSliceAgentMessage
 	| MoveSliceMessage
 	| InsertSliceMessage
