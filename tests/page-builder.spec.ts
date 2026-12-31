@@ -6,7 +6,6 @@ test.use({ viewport: { width: 1920, height: 1080 } })
 
 test.describe("push", () => {
 	test("Content follows short slices before the page reaches the bottom", async ({
-		page,
 		repository,
 		pageBuilder,
 	}) => {
@@ -24,36 +23,42 @@ test.describe("push", () => {
 		await pageBuilder.frame.addStyleTag({
 			content: "section { min-height: 25vh } section:first-of-type { min-height: 90vh }",
 		})
-		const visible = await page.evaluateHandle(() => {
-			const state = { sliceId: "" }
-			const frame = document.querySelector<HTMLIFrameElement>(
-				'iframe[name^="prismic:embedded-preview"]',
-			)!.contentWindow!
-			addEventListener("message", ({ data, source }) => {
-				if (source === frame && data.type === "prismic:embedded-preview:visible-slice") {
-					state.sliceId = data.sliceId ?? ""
-				}
+		const visible = await pageBuilder.preview
+			.owner()
+			.evaluateHandle((iframe: HTMLIFrameElement) => {
+				const frame = iframe.contentWindow!
+				const state = { sliceId: "" }
+				addEventListener("message", ({ data, source }) => {
+					if (source === frame && data.type === "prismic:embedded-preview:visible-slice") {
+						state.sliceId = data.sliceId ?? ""
+					}
+				})
+				frame.postMessage(
+					{
+						type: "prismic:embedded-preview:set-slice-overlay",
+						reportVisibleSlice: true,
+						readOnly: false,
+					},
+					"*",
+				)
+				return state
 			})
-			frame.postMessage(
-				{
-					type: "prismic:embedded-preview:set-slice-overlay",
-					reportVisibleSlice: true,
-					readOnly: false,
-				},
-				"*",
-			)
-			return state
-		})
 		const current = () => visible.evaluate((state) => state.sliceId)
+		function scrollToProgress(progress: number) {
+			return pageBuilder.frame.evaluate((progress) => {
+				const maxScroll = document.documentElement.scrollHeight - window.innerHeight
+				window.scrollTo(0, maxScroll * progress)
+			}, progress)
+		}
+
 		await expect.poll(current).toBe(`text_block$${first!.id}`)
-		await pageBuilder.frame.evaluate(() => {
-			window.scrollTo(0, (document.documentElement.scrollHeight - window.innerHeight) * 0.75)
-		})
+		await scrollToProgress(0.75)
 		await expect.poll(current).toBe(`text_block$${middle!.id}`)
-		await sections.last().evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
+		await scrollToProgress(1)
 		await expect.poll(current).toBe(`text_block$${last!.id}`)
-		await sections.first().evaluate(() => scrollTo(0, 0))
+		await scrollToProgress(0)
 		await expect.poll(current).toBe(`text_block$${first!.id}`)
+
 		await sections.evaluateAll((elements) =>
 			elements.forEach((element) => {
 				element.style.display = "none"

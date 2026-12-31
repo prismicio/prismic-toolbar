@@ -133,7 +133,7 @@ type SetOverlayScaleMessage = z.infer<typeof overlayScaleMessageSchema>
 type SetSlicesMessage = z.infer<typeof slicesMessageSchema>
 export type SetCommentOverlayMessage = z.infer<typeof commentOverlayMessageSchema>
 type ScrollToPinMessage = z.infer<typeof scrollToPinMessageSchema>
-type SetSliceOverlayMessage = z.infer<typeof sliceOverlayMessageSchema>
+export type SetSliceOverlayMessage = z.infer<typeof sliceOverlayMessageSchema>
 type ScrollToSliceMessage = z.infer<typeof scrollToSliceMessageSchema>
 
 type PlaceCommentMessage = PinPosition & {

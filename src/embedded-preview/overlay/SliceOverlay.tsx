@@ -3,7 +3,12 @@ import type { SVGProps } from "preact/compat"
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks"
 
 import { isScrollToSliceMessage, isSliceOverlayMessage } from "../message-protocol"
-import type { MessageHandler, PostMessage, SubscribeToMessages } from "../message-protocol"
+import type {
+	MessageHandler,
+	PostMessage,
+	SetSliceOverlayMessage,
+	SubscribeToMessages,
+} from "../message-protocol"
 import { scrollToSlice } from "./scroll-to-slice"
 import { findSliceAtElement, measureSliceMarkerRange } from "./slice-overlay-geometry"
 import type { Slice } from "./slice-overlay-geometry"
@@ -30,7 +35,7 @@ export function SliceOverlay(props: SliceOverlayProps) {
 		hoveredSlice,
 	)
 
-	useVisibleSlice(slices, layout, postMessage, reportVisibleSlice)
+	useReportVisibleSlice(slices, layout, postMessage, reportVisibleSlice)
 	useSliceSelection(slices, uiScale, postMessage)
 	useScrollToSlice(slices, uiScale, subscribeToMessages)
 
@@ -157,12 +162,9 @@ function useSliceSelection(slices: Slice[], uiScale: number, postMessage: PostMe
 }
 
 function useSliceOverlayState(subscribeToMessages: SubscribeToMessages) {
-	const [state, setState] = useState<{
-		selectedSliceId?: string
-		readOnly?: boolean
-		agentEnabled?: boolean
-		reportVisibleSlice?: boolean
-	}>({})
+	const [state, setState] = useState<SetSliceOverlayMessage>({
+		type: "prismic:embedded-preview:set-slice-overlay",
+	})
 
 	useLayoutEffect(() => {
 		return subscribeToMessages(({ data }) => {
@@ -173,7 +175,7 @@ function useSliceOverlayState(subscribeToMessages: SubscribeToMessages) {
 	return { ...state, readOnly: state.readOnly ?? true }
 }
 
-function useVisibleSlice(
+function useReportVisibleSlice(
 	slices: Slice[],
 	layout: EventTarget,
 	postMessage: PostMessage,
@@ -182,11 +184,11 @@ function useVisibleSlice(
 	useLayoutEffect(() => {
 		if (!enabled) return
 
-		let previous: string | undefined | null = null
+		let lastReportedId: string | undefined | null = null
 		function report() {
 			const sliceId = getVisibleSliceId(slices)
-			if (previous === sliceId) return
-			previous = sliceId
+			if (lastReportedId === sliceId) return
+			lastReportedId = sliceId
 			postMessage({ type: "prismic:embedded-preview:visible-slice", sliceId })
 		}
 
@@ -196,18 +198,21 @@ function useVisibleSlice(
 }
 
 function getVisibleSliceId(slices: Slice[]) {
-	const top = window.scrollY
-	const height = window.innerHeight
-	const maxScroll = document.documentElement.scrollHeight - height
+	const viewportTop = window.scrollY
+	const viewportBottom = viewportTop + window.innerHeight
+	const maxScroll = document.documentElement.scrollHeight - window.innerHeight
 	// Move the tracking point through the viewport so short slices near the end get a turn.
-	const progress = maxScroll > 0 ? Math.min(1, Math.max(0, top / maxScroll)) : 0
-	const target = top + progress * height
+	const progress = maxScroll > 0 ? Math.min(1, Math.max(0, viewportTop / maxScroll)) : 0
+	const target = viewportTop + progress * window.innerHeight
+
 	let lastVisible: string | undefined
 	for (const slice of slices) {
 		const rect = measureSliceMarkerRange(slice)
-		if (!rect || rect.height <= 0 || rect.top >= top + height || rect.top + rect.height <= top)
-			continue
-		if (rect.top + rect.height > target) return slice.sliceId
+		if (!rect || rect.height <= 0) continue
+
+		const bottom = rect.top + rect.height
+		if (bottom <= viewportTop || rect.top >= viewportBottom) continue
+		if (bottom > target) return slice.sliceId
 		lastVisible = slice.sliceId
 	}
 	return lastVisible
